@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
-import { DATA_FILE, kehikotDir, moduleDir, moduleFile, within } from 'kehikot-module-protocol'
-import { adoptRootFolder, projectOnTree } from 'kehikot-module-protocol/serve'
+import { DATA_FILE, kehikotDir, moduleFile, within } from 'kehikot-module-protocol'
+import { rootModuleSpace } from 'kehikot-module-protocol/serve'
 
 import type { Target } from './forge/locate.ts'
 import { changed } from './live.ts'
@@ -34,12 +34,12 @@ import { PROOF_FILE, changeOf, targetOf, type Draft } from './review/shape.ts'
  * ## On the tree of spaces
  *
  * A review is about a change, and a change is the whole project's, so once the host has moved the
- * project's `.kehikot` to the tree of spaces (`projectOnTree`) reviews are Root's:
- * `<project>/.kehikot/modules/review/`. The flat `.kehikot/review/` moves there on the first read
- * after that, once and whole (`adoptRootFolder`: copied, read back, switched by `moved.json`), and
- * is kept untouched for the person to remove (`ownFolder`).
+ * project's `.kehikot` to the tree of spaces reviews are Root's: `<project>/.kehikot/modules/review/`.
+ * The flat `.kehikot/review/` moves there on the first read after that, once and whole (copied, read
+ * back, switched by `moved.json`), and is kept untouched for the person to remove (`ownFolder`, over
+ * the protocol's `rootModuleSpace`).
  *
- * The folder and the join are the protocol's (`moduleDir`, `moduleFile`), so every module agrees on
+ * The folder and the join are the protocol's (`rootModuleSpace`, `moduleFile`), so every module agrees on
  * where data lives. There is no default project: with no projectPath every read is refused and so is
  * every write, because a guessed folder is one where work is written and never seen again.
  *
@@ -304,15 +304,13 @@ function filesFor(projectPath: string | null | undefined, key: string, make: boo
 
 /**
  * This module's folder in a resolved project, and the space it is in: Root's on the tree (`[]`, the flat folder
- * moved in once by `adoptRootFolder`), the flat folder before that (`undefined`). A move refused is a sentence.
+ * moved in once), the flat folder before that (`undefined`) — the protocol's `rootModuleSpace`. A move refused is a sentence.
  */
 export function ownFolder(root: string): Result<{ dir: string; space: [] | undefined }> {
-  const space: [] | undefined = projectOnTree(root) ? [] : undefined
-  if (space) {
-    const adopted = adoptRootFolder(root, ID)
-    if (adopted.outcome === 'refused') return { ok: false, error: adopted.why }
-  }
-  return { ok: true, value: { dir: moduleDir(root, ID, space)!, space } }
+  const at = rootModuleSpace(root, ID)
+  if (at === null) return { ok: false, error: NO_PROJECT }
+  if ('refused' in at) return { ok: false, error: at.refused }
+  return { ok: true, value: at }
 }
 
 function projectRoot(projectPath: string | null | undefined): Result<string> {
