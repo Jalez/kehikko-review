@@ -307,7 +307,7 @@ function filesFor(projectPath: string | null | undefined, key: string, make: boo
  * moved in once by `adoptRootFolder`), the flat folder before that (`undefined`). A move refused is a sentence.
  */
 export function ownFolder(root: string): Result<{ dir: string; space: [] | undefined }> {
-  const space = projectOnTree(root) ? [] : undefined
+  const space: [] | undefined = projectOnTree(root) ? [] : undefined
   if (space) {
     const adopted = adoptRootFolder(root, ID)
     if (adopted.outcome === 'refused') return { ok: false, error: adopted.why }
