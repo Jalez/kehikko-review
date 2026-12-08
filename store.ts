@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { isAbsolute, join } from 'node:path'
 
 import { DATA_FILE, kehikotDir, moduleDir, moduleFile, within } from 'kehikot-module-protocol'
+import { adoptRootFolder, projectOnTree } from 'kehikot-module-protocol/serve'
 
 import type { Target } from './forge/locate.ts'
 import { changed } from './live.ts'
@@ -29,6 +30,14 @@ import { PROOF_FILE, changeOf, targetOf, type Draft } from './review/shape.ts'
  * before, written as Markdown, read back, and compared. Only when the two say exactly the same is
  * the JSON renamed to `<key>.json.bak` (kept, for whoever wants to check; nothing reads it again).
  * If they differ, no Markdown is left behind and the JSON stays where it was.
+ *
+ * ## On the tree of spaces
+ *
+ * A review is about a change, and a change is the whole project's, so once the host has moved the
+ * project's `.kehikot` to the tree of spaces (`projectOnTree`) reviews are Root's:
+ * `<project>/.kehikot/modules/review/`. The flat `.kehikot/review/` moves there on the first read
+ * after that, once and whole (`adoptRootFolder`: copied, read back, switched by `moved.json`), and
+ * is kept untouched for the person to remove (`ownFolder`).
  *
  * The folder and the join are the protocol's (`moduleDir`, `moduleFile`), so every module agrees on
  * where data lives. There is no default project: with no projectPath every read is refused and so is
@@ -123,7 +132,9 @@ export function reviewText(projectPath: string | null | undefined, target: Targe
 export function listDrafts(projectPath: string | null | undefined): Result<Draft[]> {
   const root = projectRoot(projectPath)
   if (!root.ok) return root
-  const dir = moduleDir(root.value, ID)!
+  const own = ownFolder(root.value)
+  if (!own.ok) return own
+  const dir = own.value.dir
   const escaped = escapesAny(root.value, [kehikotDir(root.value)!, dir])
   if (escaped) return { ok: false, error: escaped }
   if (!existsSync(dir)) return { ok: true, value: [] }
@@ -265,7 +276,9 @@ function filesFor(projectPath: string | null | undefined, key: string, make: boo
   const root = projectRoot(projectPath)
   if (!root.ok) return root
 
-  const dir = moduleDir(root.value, ID)!
+  const own = ownFolder(root.value)
+  if (!own.ok) return own
+  const dir = own.value.dir
   const levels = [kehikotDir(root.value)!, dir]
   /* Checked before making anything, so a folder that escapes is never written into, and again
      after, for what mkdir just made. */
@@ -277,7 +290,7 @@ function filesFor(projectPath: string | null | undefined, key: string, make: boo
     if (after) return { ok: false, error: after }
   }
   /* `moduleFile` checks the name; the review and its folder are spelled from what it returns. */
-  const json = moduleFile(root.value, ID, key)!
+  const json = moduleFile(root.value, ID, key, own.value.space)!
   const base = json.slice(0, -'.json'.length)
   const files: Files = { root: root.value, key, md: `${base}.md`, json, folder: base }
   for (const path of [files.md, files.json]) {
@@ -287,6 +300,19 @@ function filesFor(projectPath: string | null | undefined, key: string, make: boo
     }
   }
   return { ok: true, value: files }
+}
+
+/**
+ * This module's folder in a resolved project, and the space it is in: Root's on the tree (`[]`, the flat folder
+ * moved in once by `adoptRootFolder`), the flat folder before that (`undefined`). A move refused is a sentence.
+ */
+export function ownFolder(root: string): Result<{ dir: string; space: [] | undefined }> {
+  const space = projectOnTree(root) ? [] : undefined
+  if (space) {
+    const adopted = adoptRootFolder(root, ID)
+    if (adopted.outcome === 'refused') return { ok: false, error: adopted.why }
+  }
+  return { ok: true, value: { dir: moduleDir(root, ID, space)!, space } }
 }
 
 function projectRoot(projectPath: string | null | undefined): Result<string> {
