@@ -34,7 +34,7 @@ describe('the manifest', () => {
        `address:open` hands a link to the canvas (protocol 2.16.0); `state:keep` keeps the view per container (2.51.0). */
     expect(MANIFEST.declares.uses).toEqual(['trackers:read', 'location:set', 'address:open', 'state:keep'])
     expect(MANIFEST.reacts).toEqual(['selection', 'tracker', 'location'])
-    expect(MANIFEST.dataVersion).toBe(2)
+    expect(MANIFEST.dataVersion).toBe(3)
     expect(MANIFEST.modes).toEqual([{ id: 'review', label: 'Review', scope: 'part', scopeSays: 'the review of the one change picked out' }])
   })
 

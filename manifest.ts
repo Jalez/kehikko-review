@@ -164,8 +164,9 @@ export const MANIFEST: Manifest = manifestSchema.parse({
   icon: 'lucide:message-square-code',
   version: VERSION,
   /* The format of what this module keeps under `.kehikot/`. Raise it only in
-     the release that first writes data an older release cannot read. */
-  dataVersion: 2,
+     the release that first writes data an older release cannot read.
+     3: on the tree of spaces, reviews are Root's (`ownFolder` in `store.ts`). */
+  dataVersion: 3,
   summary:
     'The review of the selected pull or merge request as one document: verdict, summary, points on exact lines, evidence and replies. You send it.',
   /* Where a host files this module in its list, most fitting first. */

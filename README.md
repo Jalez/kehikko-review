@@ -116,6 +116,12 @@ plus eight hex characters of a hash over the exact forge, host, repository and
 number — the slug is for a person looking in the folder, the hash is what stops
 `a.b/c` and `a-b/c` from sharing a file.
 
+In a project Kehikot keeps as a tree of spaces, reviews are Root's — a change is
+the whole project's — so the same files are in `<project>/.kehikot/modules/review/`,
+beside a `moved.json`. The flat `.kehikot/review/` moves there once, whole, on the
+first read after the host moved the project, and is kept untouched for the person
+to remove.
+
 It is the source of truth, written to be read and to diff well in git, and read
 back by a strict reader (`review/md.ts`): writing a review and reading it back
 gives the same review, and writing that again gives the same bytes. A file the
