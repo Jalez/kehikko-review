@@ -5,6 +5,7 @@ import { pageParser, patchCache, type PatchHandle } from '../diff/patch.ts'
 
 import type { Target } from '../../forge/locate.ts'
 import type { Commit, Described } from '../../forge/read.ts'
+import type { Thread } from '../../forge/threads.ts'
 import type { Report } from '../../review/send.ts'
 import type { Shots } from '../../review/shots.ts'
 import type { Draft, Side, Verdict, View } from '../../review/shape.ts'
@@ -46,8 +47,11 @@ export interface CommentInput {
 /** Exactly what the person was shown in the confirmation. The server sends this or nothing. */
 export interface Confirmed {
   ids: string[]
-  verdict: Verdict
+  /** Null only for a send of replies alone. */
+  verdict: Verdict | null
   summary: string
+  /** The replies posted after the review, each with the words that were shown. */
+  replies: { id: string; body: string }[]
 }
 
 export interface Api {
@@ -92,6 +96,12 @@ export interface Api {
   dropReply(projectPath: string, url: string, id: string): Promise<Draft>
   /** Post one reply, with the words the person was shown. */
   sendReply(projectPath: string, url: string, id: string, body: string): Promise<Draft>
+  /** The threads the change has on the tracker. A draft point already on one is marked sent as they are read. */
+  threads(projectPath: string, url: string): Promise<Thread[]>
+  /** The person drafts a reply to a thread; it is posted with the review. */
+  draftReply(projectPath: string, url: string, thread: string, body: string): Promise<Draft>
+  /** The person approves an agent's reply as it is. */
+  keepReply(projectPath: string, url: string, id: string): Promise<Draft>
 }
 
 type Body = { ok?: boolean; error?: string } & Record<string, unknown>
@@ -146,6 +156,9 @@ export const api: Api = {
   rewordReply: async (projectPath, url, id, body, todo) => (await post('reply/reword', { projectPath, url, id, body, todo })).draft as Draft,
   dropReply: async (projectPath, url, id) => (await post('reply/drop', { projectPath, url, id })).draft as Draft,
   sendReply: async (projectPath, url, id, body) => (await post('reply/send', { projectPath, url, id, body })).draft as Draft,
+  threads: async (projectPath, url) => ((await get('threads', { projectPath, url })).threads as Thread[]) ?? [],
+  draftReply: async (projectPath, url, thread, body) => (await post('reply', { projectPath, url, thread, body })).draft as Draft,
+  keepReply: async (projectPath, url, id) => (await post('reply/keep', { projectPath, url, id })).draft as Draft,
   send: async (projectPath, url, confirmed) => {
     const body = await post('send', { projectPath, url, ...confirmed })
     return { draft: body.draft as Draft, report: body.report as Report }

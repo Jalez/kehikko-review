@@ -224,6 +224,7 @@ export function writeReview(draft: Draft, key: string): string {
     bullet('By', r.by)
     bullet('At', r.at)
     if (r.editedAt !== undefined) bullet('Edited', r.editedAt)
+    if (r.kept !== undefined) bullet('Kept', r.kept)
     bullet('State', r.sent ? 'sent' : 'draft')
     if (r.sent) {
       bullet('Sent', r.sent.at)
@@ -726,6 +727,7 @@ function reply(c: Cursor): ReplyDraft {
   const who = by(f.take('By'), at)
   const when = time(f.take('At'), at)
   const edited = f.maybe('Edited')
+  const kept = f.maybe('Kept')
   const state = oneOf(f.take('State'), ['draft', 'sent'] as const, at, 'State')
   const sentAt = f.maybe('Sent')
   const sentTo = sentAt !== undefined ? f.maybe('Sent to') : undefined
@@ -748,6 +750,7 @@ function reply(c: Cursor): ReplyDraft {
     by: who,
     at: when,
     ...(edited !== undefined ? { editedAt: time(edited, at) } : {}),
+    ...(kept !== undefined ? { kept: time(kept, at) } : {}),
     ...(sentAt !== undefined ? { sent: { at: time(sentAt, at), ...(sentTo !== undefined ? { url: bounded(sentTo, 600, at, 'Sent to') } : {}) } } : {}),
   }
 }

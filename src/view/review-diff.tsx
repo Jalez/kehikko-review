@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { plan } from '@/diff/budget'
 import type { PatchHandle } from '@/diff/patch'
 
-import type { Comment, Proof, Side } from '../../review/shape.ts'
+import type { Thread } from '../../forge/threads.ts'
+import type { Comment, Proof, ReplyDraft, Side } from '../../review/shape.ts'
 
 import { Composer } from './comment.tsx'
 import { FileReview, type Pick } from './file-review.tsx'
@@ -25,6 +26,9 @@ export function ReviewDiff({
   onAsked,
   onAdd,
   renderCard,
+  threads = NO_THREADS,
+  replies = NO_REPLIES,
+  renderThread,
 }: {
   handle: PatchHandle
   /** The head the diff is of. */
@@ -39,6 +43,11 @@ export function ReviewDiff({
   onAdd(place: Place, body: string): Promise<void>
   /** One point's card. Stable: the same function for the life of the review. */
   renderCard(comment: Comment, proofs: Proof[], why: string | null): ReactNode
+  /** The threads the change has on the tracker, and the replies drafted or posted to them. */
+  threads?: readonly Thread[]
+  replies?: readonly ReplyDraft[]
+  /** One thread's card. Stable, as `renderCard` is. */
+  renderThread(thread: Thread, replies: ReplyDraft[], why: string | null): ReactNode
 }) {
   /* ---- which older-head points still say what they quoted: asked of the parser, off the page's thread ---- */
   const { ids, asks } = useMemo(() => asksOf(comments, head), [comments, head])
@@ -59,7 +68,7 @@ export function ReviewDiff({
 
   /* ---- where every point is; the same object per file while its points do not change ---- */
   const was = useRef<Map<number, Pinned> | null>(null)
-  const placed = useMemo(() => place(comments, proofs, handle.index, head, still), [comments, proofs, handle.index, head, still])
+  const placed = useMemo(() => place(comments, proofs, handle.index, head, still, threads, replies), [comments, proofs, handle.index, head, still, threads, replies])
   const onFile = useMemo(() => steady(was.current, placed.onFile), [placed])
   was.current = onFile
 
@@ -124,6 +133,10 @@ export function ReviewDiff({
   ) : null
 
   const cards = useCallback((comment: Comment, own: Proof[]) => renderCard(comment, own, null), [renderCard])
+  const talks = useCallback((thread: Thread, own: ReplyDraft[]) => renderThread(thread, own, null), [renderThread])
+  const repliesOf = (thread: Thread) => replies.filter((r) => r.thread === thread.id)
+  const apartCount = placed.apart.length + placed.threadsApart.length
+  const talkCount = placed.conversation.reduce((n, t) => n + t.notes.length, 0)
 
   const drafts = comments.filter((c) => !c.sent).length
   const sent = comments.length - drafts
@@ -174,15 +187,27 @@ export function ReviewDiff({
           onPick={canWrite ? onPick : null}
           composer={pick && pick.file === file.at ? composer : null}
           renderCard={cards}
+          renderThread={talks}
         />
       ))}
 
-      {placed.apart.length ? (
+      {apartCount ? (
         <details className="min-w-0 rounded-md border bg-card px-2 py-1 text-[0.7rem] leading-4" data-testid="apart">
           <summary className="cursor-pointer text-muted-foreground">
-            {placed.apart.length} {placed.apart.length === 1 ? 'point is' : 'points are'} not on a line of this diff
+            {apartCount}{' '}
+            {placed.threadsApart.length === 0
+              ? apartCount === 1 ? 'point is' : 'points are'
+              : placed.apart.length === 0
+                ? apartCount === 1 ? 'thread is' : 'threads are'
+                : 'points and threads are'}{' '}
+            not on a line of this diff
           </summary>
           <ul className="flex min-w-0 flex-col gap-1.5 pt-1">
+            {placed.threadsApart.map(({ thread, why }) => (
+              <li key={thread.id} className="min-w-0">
+                {renderThread(thread, repliesOf(thread), why)}
+              </li>
+            ))}
             {placed.apart.map(({ comment, why }) => (
               <li key={comment.id} className="min-w-0">
                 {renderCard(
@@ -195,6 +220,24 @@ export function ReviewDiff({
           </ul>
         </details>
       ) : null}
+
+      {placed.conversation.length ? (
+        <details className="min-w-0 rounded-md border bg-card px-2 py-1 text-[0.7rem] leading-4" data-testid="conversation" open={placed.conversation.some((t) => !t.resolved && repliesOf(t).some((r) => !r.sent))}>
+          <summary className="cursor-pointer text-muted-foreground">
+            The conversation — {talkCount} {talkCount === 1 ? 'comment' : 'comments'} on the change as a whole
+          </summary>
+          <ul className="flex min-w-0 flex-col gap-1.5 pt-1">
+            {placed.conversation.map((thread) => (
+              <li key={thread.id} className="min-w-0">
+                {renderThread(thread, repliesOf(thread), null)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </section>
   )
 }
+
+const NO_THREADS: Thread[] = []
+const NO_REPLIES: ReplyDraft[] = []

@@ -8,6 +8,7 @@ import { emptyDraft, proposalBody } from '../review/draft.ts'
 import { shotsOf, type Shots } from '../review/shots.ts'
 import { changeOf, type Comment, type Draft, type Proof, type ReplyDraft } from '../review/shape.ts'
 import { locate } from '../forge/locate.ts'
+import type { Thread } from '../forge/threads.ts'
 import { App, Screen, UNHOSTED } from '../src/app.tsx'
 import { drafts } from '../src/view/holding.ts'
 import { api as realApi, type Api, type ChangeRead, type CommentInput, type Confirmed } from '../src/wire/api.ts'
@@ -139,7 +140,7 @@ const SHOTS: Shots = shotsOf(target, [
 ])
 
 /** An `Api` held in memory. Every call is recorded; `send` posts nothing anywhere. */
-function fakeApi(start: Partial<Draft> = {}) {
+function fakeApi(start: Partial<Draft> = {}, threads: Thread[] = []) {
   const calls = {
     added: [] as CommentInput[],
     kept: [] as string[],
@@ -155,8 +156,11 @@ function fakeApi(start: Partial<Draft> = {}) {
     shots: 0,
     draftReads: 0,
     patches: 0,
+    threadReads: 0,
+    keptReplies: [] as string[],
+    drafted: [] as string[][],
   }
-  const state = { draft: { ...emptyDraft(changeOf(target)), ...start } as Draft }
+  const state = { draft: { ...emptyDraft(changeOf(target)), ...start } as Draft, threads }
   /* As the stream does: once as it opens, then at each change the test sends. */
   const streams: (() => void)[] = []
   let n = state.draft.comments.length
@@ -164,6 +168,17 @@ function fakeApi(start: Partial<Draft> = {}) {
     change: () => Promise.resolve(change),
     /* Parsed in the test's own thread: the same parser the worker runs. */
     patch: (url, head) => (calls.patches++, inThread(`${url}|${head}`, PATCH, false)),
+    threads: () => (calls.threadReads++, Promise.resolve(state.threads)),
+    draftReply: (_p, _u, thread, body) => {
+      calls.drafted.push([thread, body])
+      state.draft = { ...state.draft, replies: [...state.draft.replies, { id: `r-00000000000${state.draft.replies.length + 1}`, thread, where: 'src/one.ts:11', from: 'ada', said: 'x', body, todo: '', by: 'person', at: AT }] }
+      return Promise.resolve(state.draft)
+    },
+    keepReply: (_p, _u, id) => {
+      calls.keptReplies.push(id)
+      state.draft = { ...state.draft, replies: state.draft.replies.map((r) => (r.id === id ? { ...r, kept: AT } : r)) }
+      return Promise.resolve(state.draft)
+    },
     draft: () => (calls.draftReads++, Promise.resolve(state.draft)),
     draftChanges: (_p, _u, onChange) => {
       streams.push(onChange)
@@ -251,8 +266,8 @@ function fakeApi(start: Partial<Draft> = {}) {
 }
 
 /** The page, once the change and the review have both arrived. */
-async function opened(start: Partial<Draft> = {}, over: Partial<Host> = {}) {
-  const made = fakeApi(start)
+async function opened(start: Partial<Draft> = {}, over: Partial<Host> = {}, threads: Thread[] = []) {
+  const made = fakeApi(start, threads)
   const view = render(<Screen host={host(over)} api={made.api} />)
   await waitFor(() => expect(view.container.querySelector('[data-ref="gh#46"] h2')?.textContent).toContain('feat'))
   if (over.projectPath !== null) {
@@ -666,25 +681,83 @@ describe('evidence', () => {
   })
 })
 
-describe('replies to the reviewers of the person’s own change', () => {
+describe('other people’s threads, in the diff, and replies sent with the review', () => {
+  const THREAD: Thread = {
+    id: 'gh-comment:7',
+    where: 'src/one.ts:11',
+    path: 'src/one.ts',
+    lines: [11],
+    side: 'new',
+    line: 11,
+    notes: [
+      { author: 'ada', body: 'Why this?', at: AT, id: '7', url: 'https://github.com/o/r/pull/46#discussion_r7' },
+      { author: 'bo', body: '<b>not markup</b>', at: AT, id: '8' },
+    ],
+  }
+  const RESOLVED: Thread = { ...THREAD, id: 'gh-comment:9', line: 13, where: 'src/one.ts:13', resolved: true, notes: [{ author: 'cy', body: 'Done here.', at: AT, id: '9' }] }
+  const OUTDATED: Thread = { ...THREAD, id: 'gh-comment:10', line: undefined, outdated: true, notes: [{ author: 'cy', body: 'On an old line.', at: AT, id: '10' }] }
+  const TALK: Thread = { id: 'gh-conversation', where: 'the conversation', notes: [{ author: 'ada', body: 'Thanks!', at: AT, id: '3' }] }
   const REPLY: ReplyDraft = { id: 'r-000000000001', thread: 'gh-comment:7', where: 'src/one.ts:11', from: 'ada', said: 'Why this?', body: 'Because of the parser.', todo: 'Nothing.', by: 'agent', at: AT }
+  const thread = (id: string) => document.querySelector(`[data-thread="${id}"]`) as HTMLElement
 
-  test('a reply shows what was said and the answer; posting takes two presses and posts the words shown', async () => {
+  test('an open thread sits under its line, read-only, its words as text; a resolved one is folded; an outdated one is apart', async () => {
+    const { calls } = await opened({}, {}, [THREAD, RESOLVED, OUTDATED, TALK])
+    await waitFor(() => expect(thread('gh-comment:7')).toBeTruthy())
+    expect(thread('gh-comment:7').closest('.diff-inset')!.previousElementSibling!.getAttribute('data-line-new')).toBe('11')
+    expect(thread('gh-comment:7').textContent).toContain('<b>not markup</b>')
+    expect(thread('gh-comment:7').querySelector('b')).toBeNull()
+    expect(within(thread('gh-comment:7')).queryByRole('button', { name: 'Edit' })).toBeNull()
+    expect(thread('gh-comment:9').querySelector('details:not([open])')?.textContent).toContain('Resolved — cy: Done here.')
+    expect(screen.getByTestId('apart').contains(thread('gh-comment:10'))).toBe(true)
+    expect(thread('gh-comment:10').textContent).toContain('outdated')
+    expect(screen.getByTestId('conversation').contains(thread('gh-conversation'))).toBe(true)
+    expect(document.querySelector('[data-testid="file-threads"]')?.textContent).toBe('1 thread')
+    /* Read once for the head. */
+    expect(calls.threadReads).toBe(1)
+  })
+
+  test('Draft reply under a thread keeps the person’s reply; it goes with the review', async () => {
+    const { calls } = await opened({}, {}, [THREAD])
+    await waitFor(() => expect(thread('gh-comment:7')).toBeTruthy())
+    fireEvent.click(within(thread('gh-comment:7')).getByRole('button', { name: 'Draft reply' }))
+    fireEvent.change(within(thread('gh-comment:7')).getByLabelText('Reply to ada', { selector: 'textarea' }), { target: { value: 'Because.' } })
+    fireEvent.click(within(thread('gh-comment:7')).getByRole('button', { name: 'Keep the reply' }))
+    await waitFor(() => expect(calls.drafted).toEqual([['gh-comment:7', 'Because.']]))
+    await waitFor(() => expect(within(thread('gh-comment:7')).getByText('goes with your review')).toBeTruthy())
+  })
+
+  test('an agent’s reply waits for Approve; then the one Send posts the review and the reply after one confirmation', async () => {
+    const { calls } = await opened({ replies: [REPLY], verdict: 'comment', summary: 'Answered.' }, {}, [THREAD])
+    await waitFor(() => expect(document.querySelector('[data-reply="r-000000000001"]')).toBeTruthy())
+    const reply = () => within(document.querySelector('[data-reply="r-000000000001"]') as HTMLElement)
+    expect(thread('gh-comment:7').contains(document.querySelector('[data-reply="r-000000000001"]'))).toBe(true)
+    expect(reply().queryByRole('button', { name: /Post/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Send review…' }))
+    expect((await screen.findByTestId('confirm')).textContent).toContain('1 agent reply you have not approved stays here, unsent.')
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }))
+    fireEvent.click(reply().getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(calls.keptReplies).toEqual(['r-000000000001']))
+    await waitFor(() => expect(reply().queryByRole('button', { name: 'Approve' })).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Send review…' }))
+    const confirm = within(await screen.findByTestId('confirm'))
+    expect(confirm.getByText(/1 reply to its thread, posted after the review\./)).toBeTruthy()
+    fireEvent.click(confirm.getByRole('button', { name: 'Post it to GitHub' }))
+    await waitFor(() => expect(calls.sent).toEqual([{ ids: [], verdict: 'comment', summary: 'Answered.', replies: [{ id: 'r-000000000001', body: 'Because of the parser.' }] }]))
+  })
+
+  test('replies alone, with no verdict, are a send of their own', async () => {
+    const { calls } = await opened({ replies: [{ ...REPLY, by: 'person' }] }, {}, [THREAD])
+    fireEvent.click(screen.getByRole('button', { name: 'Send review…' }))
+    const confirm = within(await screen.findByTestId('confirm'))
+    expect(confirm.getByText('No review: only the replies are posted.')).toBeTruthy()
+    fireEvent.click(confirm.getByRole('button', { name: 'Post it to GitHub' }))
+    await waitFor(() => expect(calls.sent[0]).toMatchObject({ ids: [], verdict: null, replies: [{ id: 'r-000000000001' }] }))
+  })
+
+  test('a reply whose thread is not drawn is still listed, with what it answers, and can be edited', async () => {
     const { calls } = await opened({ replies: [REPLY] })
     const reply = within(document.querySelector('[data-reply="r-000000000001"]') as HTMLElement)
     expect(reply.getByText(/Why this\?/)).toBeTruthy()
-    expect(reply.getByText('Because of the parser.')).toBeTruthy()
-    fireEvent.click(reply.getByRole('button', { name: 'Post reply…' }))
-    expect(calls.replies).toEqual([])
-    expect(reply.getByTestId('reply-confirm').textContent).toContain('Nothing has been posted yet')
-    fireEvent.click(reply.getByRole('button', { name: 'Post it' }))
-    await waitFor(() => expect(calls.replies).toEqual([['send', 'r-000000000001', 'Because of the parser.']]))
-    await waitFor(() => expect(reply.getByText('posted')).toBeTruthy())
-  })
-
-  test('the person edits a reply and what to change', async () => {
-    const { calls } = await opened({ replies: [REPLY] })
-    const reply = within(document.querySelector('[data-reply="r-000000000001"]') as HTMLElement)
     fireEvent.click(reply.getByRole('button', { name: 'Edit' }))
     fireEvent.change(reply.getByLabelText('Your reply'), { target: { value: 'Fixed in the next push.' } })
     fireEvent.click(reply.getByRole('button', { name: 'Save' }))
@@ -711,7 +784,7 @@ describe('sending', () => {
 
     fireEvent.click(confirm.getByRole('button', { name: 'Post it to GitHub' }))
     /* Only the person's point and the one they kept. */
-    await waitFor(() => expect(calls.sent).toEqual([{ ids: ['c-1', 'c-2'], verdict: 'approve', summary: 'Looks right.' }]))
+    await waitFor(() => expect(calls.sent).toEqual([{ ids: ['c-1', 'c-2'], verdict: 'approve', summary: 'Looks right.', replies: [] }]))
     const report = within(await screen.findByTestId('report'))
     expect(report.getByText('Sent.')).toBeTruthy()
     expect(screen.queryByTestId('confirm')).toBeNull()
@@ -816,7 +889,7 @@ describe('this app’s own server: the ticket a write carries, and the cover whe
 
   test('a refused write throws the server’s own sentence — at 409, and at 200 with ok: false', async () => {
     reply = () => new Response(JSON.stringify({ ok: false, error: 'A send for this change is already under way. Wait for it to finish.' }), { status: 409 })
-    await expect(realApi.send('/p', GH_URL, { ids: [], verdict: 'approve', summary: '' })).rejects.toThrow('A send for this change is already under way.')
+    await expect(realApi.send('/p', GH_URL, { ids: [], verdict: 'approve', summary: '', replies: [] })).rejects.toThrow('A send for this change is already under way.')
     reply = () => new Response(JSON.stringify({ ok: false, error: 'not done, and why' }), { status: 200 })
     await expect(realApi.drop('/p', GH_URL, 'c-1')).rejects.toThrow('not done, and why')
     /* A refusal is the server answering: no cover. */

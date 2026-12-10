@@ -528,6 +528,18 @@ export function rewordReply(draft: Draft, id: unknown, body: string, todo: strin
   return { ok: true, draft: { ...draft, replies: draft.replies.map((r) => (r === was ? { ...r, body, ...(todo !== undefined ? { todo } : {}), editedAt: now } : r)) } }
 }
 
+/** The person approves an agent's reply as it is: it is theirs from then on, and goes out with the review. */
+export function keepReply(draft: Draft, id: unknown, now: string): Changed {
+  const was = findReply(draft, id)
+  if (!was) return { ok: false, error: `There is no reply "${String(id).slice(0, 40)}" in this review.` }
+  if (was.sent) return { ok: false, error: 'That reply has been posted.' }
+  if (was.kept) return { ok: true, draft }
+  return { ok: true, draft: { ...draft, replies: draft.replies.map((r) => (r === was ? { ...r, kept: now } : r)) } }
+}
+
+/** Whether the person's send may post a reply: theirs, or an agent's they approved or edited. */
+export const replyMaySend = (reply: ReplyDraft): boolean => !reply.sent && (reply.by === 'person' || Boolean(reply.kept) || Boolean(reply.editedAt))
+
 export function dropReply(draft: Draft, id: unknown): Changed {
   const was = findReply(draft, id)
   if (!was) return { ok: false, error: `There is no reply "${String(id).slice(0, 40)}" in this review.` }

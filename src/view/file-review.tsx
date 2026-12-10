@@ -7,7 +7,8 @@ import type { FileHead } from '@/diff/held'
 import type { DiffLine, FileDiff } from '@/diff/parse'
 import { cn } from '@/lib/utils'
 
-import type { Comment, Proof, Side } from '../../review/shape.ts'
+import type { Thread } from '../../forge/threads.ts'
+import type { Comment, Proof, ReplyDraft, Side } from '../../review/shape.ts'
 
 import type { Pinned } from './placed.ts'
 
@@ -113,6 +114,7 @@ export const FileReview = memo(function FileReview({
   onPick,
   composer,
   renderCard,
+  renderThread,
 }: {
   head: FileHead
   open: boolean
@@ -128,8 +130,12 @@ export const FileReview = memo(function FileReview({
   /** The box for the point being written, drawn under the last picked line. */
   composer: ReactNode
   renderCard(comment: Comment, proofs: Proof[]): ReactNode
+  /** A tracker's thread, with the replies to it. */
+  renderThread(thread: Thread, replies: ReplyDraft[]): ReactNode
 }) {
   const comments = pinned?.comments ?? NONE
+  const threads = pinned?.threads ?? NO_THREADS
+  const repliesTo = (thread: Thread) => (pinned?.replies ?? []).filter((r) => r.thread === thread.id)
   const [file, setFile] = useState<FileDiff | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [round, setRound] = useState(0)
@@ -147,7 +153,7 @@ export const FileReview = memo(function FileReview({
 
   /* A file with points on it is drawn whole: a point that is there and not on screen looks lost. */
   const [shown, setShown] = useState(FILE_LINES)
-  const whole = comments.length > 0 || pick !== null
+  const whole = comments.length > 0 || threads.length > 0 || pick !== null
 
   const rows: ({ at: 'hunk'; header: string } | { at: 'line'; line: DiffLine })[] = []
   let cut = 0
@@ -171,7 +177,10 @@ export const FileReview = memo(function FileReview({
   }
 
   const drafts = comments.filter((c) => !c.sent).length
-  const lost = file ? comments.filter((c) => !file.hunks.some((h) => h.lines.some((l) => l.kind !== 'note' && on(l, c.side) === c.line))) : NONE
+  const printed = (side: Side, n: number | undefined) => file !== null && file.hunks.some((h) => h.lines.some((l) => l.kind !== 'note' && on(l, side) === n))
+  const lost = file ? comments.filter((c) => !printed(c.side, c.line)) : NONE
+  const lostThreads = file ? threads.filter((t) => !printed(t.side ?? 'new', t.line)) : NO_THREADS
+  const open_ = threads.filter((t) => !t.resolved).length
 
   return (
     <details
@@ -204,6 +213,11 @@ export const FileReview = memo(function FileReview({
           {comments.length ? (
             <span className="rounded-sm bg-pick px-1" data-testid="file-comments">
               {drafts ? `${drafts} ${drafts === 1 ? 'draft' : 'drafts'}` : `${comments.length} sent`}
+            </span>
+          ) : null}
+          {open_ ? (
+            <span className="rounded-sm border border-dashed px-1" data-testid="file-threads">
+              {open_} {open_ === 1 ? 'thread' : 'threads'}
             </span>
           ) : null}
           {head.added || head.removed ? (
@@ -256,6 +270,7 @@ export const FileReview = memo(function FileReview({
             /* A point is drawn under the line it is on: the row whose number in the point's own
                column is the point's (last) line. */
             const here = line.kind === 'note' ? NONE : comments.filter((c) => on(line, c.side) === c.line)
+            const talk = line.kind === 'note' ? NO_THREADS : threads.filter((t) => on(line, t.side ?? 'new') === t.line)
             const composing = picked && n === pick!.line
             return (
               <Fragment key={at}>
@@ -267,8 +282,11 @@ export const FileReview = memo(function FileReview({
                   covered={!picked && comments.some((c) => covers(c, line))}
                   onPick={onPick}
                 />
-                {here.length || composing ? (
+                {here.length || talk.length || composing ? (
                   <div className="diff-inset flex flex-col gap-1 border-y bg-background px-1 py-1">
+                    {talk.map((thread) => (
+                      <Fragment key={thread.id}>{renderThread(thread, repliesTo(thread))}</Fragment>
+                    ))}
                     {here.map((comment) => (
                       <Fragment key={comment.id}>{renderCard(comment, pinned!.proofs)}</Fragment>
                     ))}
@@ -281,11 +299,14 @@ export const FileReview = memo(function FileReview({
         </div>
       )}
 
-      {open && file && lost.length ? (
+      {open && file && (lost.length || lostThreads.length) ? (
         /* A point on a line this diff does not print (the review file was edited by hand, or the
            tracker printed less than when it was written): under the file, never dropped. */
         <div className="flex flex-col gap-1 border-t bg-background px-1 py-1" data-testid="off-lines">
           <p className="px-1 text-[0.7rem] leading-4 text-muted-foreground">Not on a line this diff prints:</p>
+          {lostThreads.map((thread) => (
+            <Fragment key={thread.id}>{renderThread(thread, repliesTo(thread))}</Fragment>
+          ))}
           {lost.map((comment) => (
             <Fragment key={comment.id}>{renderCard(comment, pinned!.proofs)}</Fragment>
           ))}
@@ -308,3 +329,4 @@ export const FileReview = memo(function FileReview({
 })
 
 const NONE: Comment[] = []
+const NO_THREADS: Thread[] = []

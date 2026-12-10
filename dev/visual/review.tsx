@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { emptyDraft } from '../../review/draft.ts'
 import { changeOf, type Comment, type Draft } from '../../review/shape.ts'
 import { locate } from '../../forge/locate.ts'
+import type { Thread } from '../../forge/threads.ts'
 import { Screen } from '../../src/app.tsx'
 import { pageParser, patchCache } from '../../src/diff/patch.ts'
 import type { Api, ChangeRead } from '../../src/wire/api.ts'
@@ -112,7 +113,35 @@ const DRAFT: Draft = {
     comment({ id: 'c-000000000004', path: 'README.md', line: 13, quote: 'A file with Windows line ends is read the same.', body: 'Say which line ends: CRLF.', by: 'person', sent: { at: AT, url: 'https://github.com/o/r/pull/46#discussion_r1' } }),
     comment({ id: 'c-000000000005', commit: OLD, line: 38, quote: '  const lines = text.split(/\\r?\\n/)', body: 'Split on both line ends here instead of replacing first.' }),
   ],
+  replies: [
+    { id: 'r-000000000001', thread: 'gh-comment:7', where: 'src/parse/lines.ts:41', from: 'ada', said: 'It does, two lines up.', body: 'Agreed: it already returns early, nothing to change.', todo: '', by: 'agent', at: AT },
+  ],
 }
+
+const THREADS: Thread[] = [
+  {
+    id: 'gh-comment:7',
+    where: 'src/parse/lines.ts:41',
+    path: 'src/parse/lines.ts',
+    side: 'new',
+    line: 41,
+    resolved: false,
+    notes: [
+      { author: 'bo', body: 'Could this return early for an empty text instead?', at: AT, id: '7', url: 'https://github.com/o/r/pull/46#discussion_r7' },
+      { author: 'ada', body: 'It does, two lines up.', at: AT, id: '8' },
+    ],
+  },
+  {
+    id: 'gh-comment:9',
+    where: 'src/parse/lines.ts:37',
+    path: 'src/parse/lines.ts',
+    side: 'new',
+    line: 37,
+    resolved: true,
+    notes: [{ author: 'cy', body: 'Say why Windows line ends are normalised here.', at: AT, id: '9' }],
+  },
+  { id: 'gh-conversation', where: 'the conversation', notes: [{ author: 'bo', body: 'Thanks, this fixes the bug I hit last week.', at: AT, id: '3' }] },
+]
 
 const change: ChangeRead = {
   target: locate(URL_)!,
@@ -161,6 +190,9 @@ const api: Api = {
   rewordReply: () => resolved(DRAFT),
   dropReply: () => resolved(DRAFT),
   sendReply: () => resolved(DRAFT),
+  threads: () => resolved(THREADS),
+  draftReply: () => resolved(DRAFT),
+  keepReply: () => resolved(DRAFT),
 }
 
 const host: Host = {

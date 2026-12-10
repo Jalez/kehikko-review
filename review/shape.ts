@@ -252,6 +252,8 @@ export interface ReplyDraft {
   by: By
   at: string
   editedAt?: string
+  /** When the person approved an agent's reply as it is: theirs from then on, and sent with the review. */
+  kept?: string
   sent?: { at: string; url?: string }
 }
 

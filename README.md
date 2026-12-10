@@ -34,7 +34,14 @@ top to bottom:
    written against an older head whose lines have changed since, or on one
    commit's own diff. Nothing is dropped.
 4. **Evidence**: screenshots, run logs and test output kept beside the review.
-5. **Replies**, on a change you authored: one per thread you received.
+5. **Other people's threads**, read from the tracker: each open one under its
+   line, read-only, with **Draft reply**; a resolved one folded to a line; one
+   whose line is gone listed apart; the conversation folded after the diff.
+   Resolved state comes from GitHub's GraphQL (`reviewThreads`) and GitLab's
+   discussions. A reply — yours, or an agent's you **Approve** — goes out with
+   the review, in the same **Send review…**, after the one confirmation that
+   lists the points and the replies together. Replies alone, with no verdict,
+   are a send of their own.
 
 **Writing a point**: press a line number in the diff (the old column for a
 removed line), shift-press a second for a range, and write it in the box that
@@ -453,9 +460,10 @@ from before that is read as the person's). An agent may change its own.
   `#discussion_r123`), after finding that note on the tracker. The person's
   points and points they kept are refused.
 - `draft_reply({ thread, body, todo? })` keeps one reply per thread in the
-  review's Replies, never over the person's. The person reads, edits and posts
-  each from the page (**Post reply…**, then **Post it**): the reply goes to its
-  thread under their login, exactly as shown, or nothing is posted.
+  review's Replies, never over the person's. The person reads it under its
+  thread on the page and approves or edits it; it goes out with their review
+  when they press **Send review…** and confirm, to its thread under their
+  login, exactly as shown, or nothing is posted.
 
 **There is no tool that sends.** Nothing an agent does through this door
 reaches a tracker, a reply included. The page's send wants a ticket only the page holds, and
@@ -531,9 +539,11 @@ when one does not load, the view says so.
 
 ## Limits
 
-- It does not show other people's review comments in the diff yet; on a change you
-  authored, `read_threads` reads them for `/review-reply`, and replies are posted
-  one at a time. GitHub's REST answer does not say whether a thread is resolved.
+- Other people's threads are read once per head and after a send, never on a
+  clock: a comment somebody posts meanwhile appears when the change is pushed
+  to or the page is opened again. A GitLab thread written against an older
+  head is listed apart rather than placed, because GitLab's position is
+  counted at that head.
 - The first 100 commits of a change, and the first 100 review comments,
   discussions and conversation comments. An agent can still write a point in
   one commit's own diff (`add_comment` with `commit`); the page writes points on

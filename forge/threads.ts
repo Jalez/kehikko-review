@@ -36,11 +36,26 @@ export interface Thread {
   /** `path:line`, or `the conversation`. */
   where: string
   notes: ThreadNote[]
-  /** GitLab says whether a discussion is resolved; GitHub's REST answer does not. */
+  /** Whether it is resolved: GitLab's discussions say; on GitHub it is read through GraphQL (`reviewThreads`). */
   resolved?: boolean
   /** An inline thread's file and every line number its first note names: what a draft point is matched against. */
   path?: string
   lines?: number[]
+  /**
+   * Where an inline thread sits in the diff of the whole change, for the page to draw it under its
+   * line: the column (`new` for the change's side, `old` for a removed line), its last line and the
+   * first line of a range.
+   */
+  side?: 'new' | 'old'
+  line?: number
+  startLine?: number
+  /**
+   * The head the thread's line was counted at (GitLab's `position.head_sha`). Absent on GitHub,
+   * whose `line` is already counted at the current head and is null once the line is gone.
+   */
+  commit?: string
+  /** GitHub says the thread's line is no longer in the diff (`line: null`, or `isOutdated`). */
+  outdated?: boolean
 }
 
 /** A forge's note id as text, or undefined. */
@@ -99,6 +114,13 @@ export function readGithubInline(answer: string): Read<Thread[]> {
     if (root === one.id && path) {
       thread.path = path
       thread.lines = numbers(one.line, one.original_line)
+      /* `line` is counted at the current head and null once the line has left the diff. */
+      const now = typeof one.line === 'number' && one.line > 0 ? one.line : null
+      thread.side = one.side === 'LEFT' ? 'old' : 'new'
+      if (now !== null) {
+        thread.line = now
+        if (typeof one.start_line === 'number' && one.start_line > 0 && one.start_line < now) thread.startLine = one.start_line
+      } else thread.outdated = true
     }
     thread.notes.push(noteOf(one.id, record(one.user)?.login, one.body, one.created_at, one.html_url))
     threads.set(id, thread)
@@ -136,15 +158,55 @@ export function readGitlabDiscussions(answer: string): Read<Thread[]> {
     const path = text(position?.new_path ?? position?.old_path, 1000)
     const line = typeof position?.new_line === 'number' ? position.new_line : typeof position?.old_line === 'number' ? position.old_line : null
     const resolvable = notes.some((n) => n.resolvable === true)
+    /* A line on the change's side (added or unchanged) counts `new_line`; only a removed one has `old_line` alone. */
+    const side: 'new' | 'old' = typeof position?.new_line === 'number' ? 'new' : 'old'
+    const head = typeof position?.head_sha === 'string' && /^[0-9a-f]{7,64}$/.test(position.head_sha) ? position.head_sha : undefined
+    const range = record(position?.line_range)
+    const start = record(range?.start)
+    const first = side === 'new' ? start?.new_line : start?.old_line
     threads.push({
       id,
       where: path ? `${path}${line ? `:${line}` : ''}` : 'the conversation',
       notes: notes.map((n) => noteOf(n.id, record(n.author)?.username, n.body, n.created_at)),
       ...(resolvable ? { resolved: notes.every((n) => n.resolvable !== true || n.resolved === true) } : {}),
       ...(path ? { path, lines: numbers(position?.new_line, position?.old_line) } : {}),
+      ...(path && line !== null
+        ? { side, line, ...(typeof first === 'number' && first > 0 && first < line ? { startLine: first } : {}), ...(head ? { commit: head } : {}) }
+        : {}),
     })
   }
   return { ok: true, value: threads.slice(0, MAX_THREADS) }
+}
+
+/**
+ * GitHub's review threads through GraphQL: the one answer that says whether a thread is resolved
+ * and whether its line has left the diff. Keyed by the database id of each thread's first comment,
+ * which is what the REST answer groups a thread under. Variables are passed as fields, never
+ * written into the query.
+ */
+export const RESOLVED_QUERY =
+  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { isResolved isOutdated comments(first: 1) { nodes { databaseId } } } } } } }'
+
+export function resolvedCommand(target: Target): Run | null {
+  const [owner, name] = target.repo.split('/')
+  if (!owner || !name || target.forge !== 'github') return null
+  return ghApi('graphql', ['-f', `query=${RESOLVED_QUERY}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `number=${target.number}`])
+}
+
+/** Each GitHub thread's state, by its first comment's id. */
+export function readResolved(answer: string): Map<string, { resolved: boolean; outdated: boolean }> {
+  const out = new Map<string, { resolved: boolean; outdated: boolean }>()
+  const nodes = record(record(record(record(parse(answer))?.data)?.repository)?.pullRequest)?.reviewThreads
+  const list = record(nodes)?.nodes
+  if (!Array.isArray(list)) return out
+  for (const raw of list.slice(0, PAGE)) {
+    const one = record(raw)
+    const commentNodes = record(one?.comments)?.nodes
+    const first = Array.isArray(commentNodes) ? record(commentNodes[0]) : null
+    const id = noteId(first?.databaseId)
+    if (id) out.set(id, { resolved: one?.isResolved === true, outdated: one?.isOutdated === true })
+  }
+  return out
 }
 
 /** Every thread on the change, as the forge has them now. */
@@ -153,10 +215,12 @@ export async function threads(run: Runner, target: Target): Promise<Read<Thread[
     const ran = await run({ ...inlineThreadsCommand(target), maxBytes: JSON_BYTES })
     return ran.ok ? readGitlabDiscussions(ran.text) : failed(ran)
   }
-  const [inline, reviews, comments] = await Promise.all([
+  const states = resolvedCommand(target)
+  const [inline, reviews, comments, resolved] = await Promise.all([
     run({ ...inlineThreadsCommand(target), maxBytes: JSON_BYTES }),
     run({ ...reviewsCommand(target), maxBytes: JSON_BYTES }),
     run({ ...notesCommand(target), maxBytes: JSON_BYTES }),
+    states ? run({ ...states, maxBytes: JSON_BYTES }) : Promise.resolve(null),
   ])
   if (!inline.ok) return failed(inline)
   if (!reviews.ok) return failed(reviews)
@@ -165,7 +229,14 @@ export async function threads(run: Runner, target: Target): Promise<Read<Thread[
   if (!found.ok) return found
   const conversation = readGithubConversation(reviews.text, comments.text)
   if (!conversation.ok) return conversation
-  return { ok: true, value: [...(conversation.value ? [conversation.value] : []), ...found.value] }
+  /* A GraphQL read that failed leaves every thread's resolved state unsaid, not the threads unread. */
+  const state = resolved?.ok ? readResolved(resolved.text) : new Map<string, { resolved: boolean; outdated: boolean }>()
+  const inlineThreads = found.value.map((thread) => {
+    const known = state.get(thread.id.slice('gh-comment:'.length))
+    if (!known) return thread
+    return { ...thread, resolved: known.resolved, ...(known.outdated ? { outdated: true } : {}) }
+  })
+  return { ok: true, value: [...(conversation.value ? [conversation.value] : []), ...inlineThreads] }
 }
 
 /**
