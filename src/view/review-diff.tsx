@@ -29,7 +29,10 @@ export function ReviewDiff({
   threads = NO_THREADS,
   replies = NO_REPLIES,
   renderThread,
+  autoApproved = false,
 }: {
+  /** Auto-approve is on for this change (it changes what every agent card says). */
+  autoApproved?: boolean
   handle: PatchHandle
   /** The head the diff is of. */
   head: string
@@ -138,7 +141,7 @@ export function ReviewDiff({
   const apartCount = placed.apart.length + placed.threadsApart.length
   const talkCount = placed.conversation.reduce((n, t) => n + t.notes.length, 0)
 
-  const drafts = comments.filter((c) => !c.sent).length
+  const drafts = comments.filter((c) => !c.sent && !c.declined).length
   const sent = comments.length - drafts
   const added = handle.index.reduce((n, f) => n + f.added, 0)
   const removed = handle.index.reduce((n, f) => n + f.removed, 0)
@@ -188,6 +191,7 @@ export function ReviewDiff({
           composer={pick && pick.file === file.at ? composer : null}
           renderCard={cards}
           renderThread={talks}
+          autoApproved={autoApproved}
         />
       ))}
 

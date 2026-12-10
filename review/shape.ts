@@ -175,13 +175,22 @@ export interface Comment {
   kept?: string
   /** When the person marked a sent point resolved: the author dealt with it. */
   resolved?: string
+  /**
+   * When the person declined an agent's point, and why if they said. A declined point is not sent,
+   * not drawn in the diff, and stays in the file as the record an agent reads: the same point is
+   * refused when an agent writes it again. Undo takes it back.
+   */
+  declined?: { at: string; reason?: string }
 }
 
 /** Where a point stands, in one word: as the review file says it and the page shows it. */
-export type PointState = 'draft' | 'kept' | 'sent' | 'resolved'
+export type PointState = 'draft' | 'kept' | 'sent' | 'resolved' | 'declined'
 
-export const stateOf = (comment: Pick<Comment, 'kept' | 'sent' | 'resolved'>): PointState =>
-  comment.resolved ? 'resolved' : comment.sent ? 'sent' : comment.kept ? 'kept' : 'draft'
+export const stateOf = (comment: Pick<Comment, 'kept' | 'sent' | 'resolved' | 'declined'>): PointState =>
+  comment.resolved ? 'resolved' : comment.sent ? 'sent' : comment.declined ? 'declined' : comment.kept ? 'kept' : 'draft'
+
+/** How long a reason for declining may be: one line. */
+export const MAX_DECLINE_REASON = 600
 
 /* ------------------------------------------------------------------ *
  * Evidence collected beside the review: screenshots, run logs, test output
@@ -299,6 +308,11 @@ export interface Draft {
   evidence: Proof[]
   /** Replies drafted to the review comments the person received on their own change. */
   replies: ReplyDraft[]
+  /**
+   * When the person switched on auto-approve for this change: every agent point and agent reply
+   * counts as approved for their send. Only the page turns it on or off; Send stays their press.
+   */
+  autoApprove?: string
 }
 
 /** The address of a change as a tracker's own URL, rebuilt from the parts so it never carries a query or a fragment. */

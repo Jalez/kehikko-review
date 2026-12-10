@@ -101,6 +101,7 @@ const DRAFT: Draft = {
         reason: 'Every one-line file with a newline reads as one empty line.',
       },
     }),
+    comment({ id: 'c-000000000006', line: 41, quote: '  return lines', body: 'Name this better.', declined: { at: AT, reason: 'The name is fine as it is.' } }),
     comment({ id: 'c-000000000002', line: 44, quote: '/** How many lines a text has, the last one counted whether or not it ends in a newline. */', body: 'Good: the comment says the rule.', by: 'person' }),
     comment({
       id: 'c-000000000003',

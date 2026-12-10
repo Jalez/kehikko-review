@@ -16,6 +16,7 @@ import {
   dropProof,
   dropReply,
   dropRunComments,
+  declineComment,
   keepComment,
   keepReply,
   logSend,
@@ -33,8 +34,10 @@ import {
   rewordReply,
   RUN_SAYS,
   runOf,
+  setAutoApprove,
   setVerdict,
   stamp,
+  undeclineComment,
   stampReply,
   takeProposal,
 } from './review/draft.ts'
@@ -417,7 +420,7 @@ async function send(deps: Deps, projectPath: string | null, target: Target, body
     if (!ids) return bad('A send names the comments that were confirmed, as ids.')
     /* Only what the person may send: their own points, and an agent's they kept. An agent's point
        nobody kept is still a draft, whatever a request says. */
-    const sendable = new Set(draft.comments.filter(personMaySend).map((c) => c.id))
+    const sendable = new Set(draft.comments.filter((c) => personMaySend(c, draft)).map((c) => c.id))
     const strangers = ids.filter((id) => !sendable.has(id))
     const CHANGED = 'The review changed after you looked at it, so nothing was sent. Read what it says now and confirm again.'
     /*
@@ -431,7 +434,7 @@ async function send(deps: Deps, projectPath: string | null, target: Target, body
     for (const one of asked) {
       const said = one && typeof one === 'object' ? (one as Record<string, unknown>) : {}
       const reply = draft.replies.find((r) => r.id === said.id)
-      if (!reply || !replyMaySend(reply) || reply.body !== said.body || replies.includes(reply)) return bad(CHANGED, 409)
+      if (!reply || !replyMaySend(reply, draft) || reply.body !== said.body || replies.includes(reply)) return bad(CHANGED, 409)
       replies.push(reply)
     }
     if (strangers.length || body.verdict !== draft.verdict || body.summary !== draft.summary) return bad(CHANGED, 409)
@@ -1280,6 +1283,13 @@ export async function answer(
   }
 
   if (path === '/api/comment/drop') return wrote(changeDraft(projectPath, target, (draft) => dropComment(draft, body.id)))
+
+  /* The person declines an agent's point, with a reason or none; Undo takes it back. The agent reads it in read_review. */
+  if (path === '/api/comment/decline') return wrote(changeDraft(projectPath, target, (draft) => declineComment(draft, body.id, body.reason, deps.now())))
+  if (path === '/api/comment/undecline') return wrote(changeDraft(projectPath, target, (draft) => undeclineComment(draft, body.id)))
+
+  /* Auto-approve for this change: the page's switch alone. No tool reaches it, and Send stays the person's press. */
+  if (path === '/api/auto-approve') return wrote(changeDraft(projectPath, target, (draft) => setAutoApprove(draft, body.on, deps.now())))
 
   /* The person keeps an agent's point: from now on it is theirs, and their send may post it. */
   if (path === '/api/comment/keep') return wrote(changeDraft(projectPath, target, (draft) => keepComment(draft, body.id, deps.now())))

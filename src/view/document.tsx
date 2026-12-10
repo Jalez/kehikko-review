@@ -55,6 +55,11 @@ export interface DocumentActions {
   onReword(id: string, body: string): Promise<void>
   onDrop(id: string): Promise<void>
   onKeep(id: string): Promise<void>
+  /** Decline an agent's point (a reason, or none), and take it back. */
+  onDecline(id: string, reason?: string): Promise<void>
+  onUndecline(id: string): Promise<void>
+  /** Switch auto-approve on or off for this change. */
+  onAutoApprove(on: boolean): Promise<void>
   onResolve(id: string, resolved: boolean): Promise<void>
   onDropEvidence(id: string): Promise<void>
   onSummary(summary: string): Promise<void>
@@ -130,8 +135,8 @@ export function ReviewDocument({
   const [report, setReport] = useState<Report | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const waiting = draft.comments.filter((c) => !c.sent)
-  const sendable = draft.comments.filter(personMaySend)
+  const waiting = draft.comments.filter((c) => !c.sent && !c.declined)
+  const sendable = draft.comments.filter((c) => personMaySend(c, draft))
   const notKept = waiting.length - sendable.length
   const cli = tracker === 'GitHub' ? 'gh' : 'glab'
   const labels = new Map(draft.comments.map((c) => [c.id, codeLabel(c)]))
@@ -161,7 +166,7 @@ export function ReviewDocument({
     /* The summary is saved first, so that the review the server compares the confirmation against is the one on screen. */
     saveSummary()
       .then(() => {
-        const replies = draft.replies.filter(replyMaySend).map((r) => ({ id: r.id, body: r.body }))
+        const replies = draft.replies.filter((r) => replyMaySend(r, draft)).map((r) => ({ id: r.id, body: r.body }))
         const review = sendable.length > 0 || summary.trim() !== '' || (draft.verdict !== null && draft.verdict !== 'comment')
         if (!draft.verdict && (review || !replies.length)) return setError('Choose a verdict first: Comment, Approve or Request changes.')
         setConfirming({ ids: sendable.map((c) => c.id), verdict: draft.verdict, summary, replies })
@@ -188,8 +193,8 @@ export function ReviewDocument({
   }
 
   const byAgent = confirming ? sendable.filter((c) => confirming.ids.includes(c.id) && c.by === 'agent').length : 0
-  const repliesReady = draft.replies.filter(replyMaySend)
-  const repliesWaiting = draft.replies.filter((r) => !r.sent && !replyMaySend(r)).length
+  const repliesReady = draft.replies.filter((r) => replyMaySend(r, draft))
+  const repliesWaiting = draft.replies.filter((r) => !r.sent && !replyMaySend(r, draft)).length
   const nothing = !sendable.length && !repliesReady.length && !summary.trim() && (!draft.verdict || draft.verdict === 'comment')
 
   /*
@@ -197,8 +202,8 @@ export function ReviewDocument({
    * (what it calls is read through refs at the press), so a file whose points did not change is not
    * drawn again because something else on the page did.
    */
-  const now = useRef({ actions, access, head, commits })
-  now.current = { actions, access, head, commits }
+  const now = useRef({ actions, access, head, commits, auto: Boolean(draft.autoApprove) })
+  now.current = { actions, access, head, commits, auto: Boolean(draft.autoApprove) }
   const renderCard = useCallback((comment: Comment, proofs: Proof[], why: string | null): ReactNode => {
     const { access: files, head: at, commits: listed } = now.current
     return (
@@ -211,6 +216,9 @@ export function ReviewDocument({
         onReword={(id, body) => now.current.actions.onReword(id, body)}
         onDrop={(id) => now.current.actions.onDrop(id)}
         onKeep={(id) => now.current.actions.onKeep(id)}
+        onDecline={(id, reason) => now.current.actions.onDecline(id, reason)}
+        onUndecline={(id) => now.current.actions.onUndecline(id)}
+        autoApproved={now.current.auto}
         onResolve={(id, resolved) => now.current.actions.onResolve(id, resolved)}
       />
     )
@@ -316,7 +324,7 @@ export function ReviewDocument({
               </li>
               <li>
                 {confirming.ids.length} {confirming.ids.length === 1 ? 'point' : 'points'}
-                {byAgent ? `, ${byAgent} of them drafted by an agent and approved by you, posted under your name` : ''}.
+                {byAgent ? `, ${byAgent} of them drafted by an agent and ${draft.autoApprove ? 'auto-approved' : 'approved by you'}, posted under your name` : ''}.
               </li>
               {notKept ? (
                 <li>
@@ -367,6 +375,20 @@ export function ReviewDocument({
             </Button>
           </div>
         )}
+        {/* Auto-approve: the person's switch alone (no agent tool reaches it). Send stays their press. */}
+        <label className="flex min-w-0 items-start gap-1.5 text-muted-foreground" data-testid="auto-approve">
+          <input
+            type="checkbox"
+            className="mt-0.5 shrink-0"
+            checked={Boolean(draft.autoApprove)}
+            disabled={sending || confirming !== null}
+            onChange={(e) => void actions.onAutoApprove(e.target.checked).catch((error: unknown) => setError(say(error)))}
+          />
+          <span className="min-w-0">
+            Auto-approve agents’ points and replies on this change.
+            {draft.autoApprove ? ' On: they go out with your review without each being approved. You still press Send and confirm; Decline still keeps one out.' : ''}
+          </span>
+        </label>
         {error ? (
           /* The tracker's own words where it said any: "gh auth login" and "Can not approve your own
              pull request" are worth more than a paraphrase. */
@@ -404,6 +426,7 @@ export function ReviewDocument({
           threads={threads ?? undefined}
           replies={draft.replies}
           renderThread={renderThread}
+          autoApproved={Boolean(draft.autoApprove)}
         />
       ) : (
         <section className="flex min-w-0 flex-col gap-1.5" aria-label="Points">

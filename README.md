@@ -28,8 +28,20 @@ top to bottom:
    whose lines are marked), as a tracker shows it: who wrote it and where it
    stands (draft, approved, sent, resolved), its words, severity, evidence, the
    challenge and the ruling, the screenshots and logs attached to it. An agent's
-   point has **Approve**, Edit and Remove; your own Edit and Remove; a sent one
-   Mark resolved.
+   point has **Approve**, Edit and **Decline**; your own (and an approved one)
+   Edit and Remove; a sent one Mark resolved.
+   - **Decline** takes an agent's point out of the diff and leaves one line in
+     its place, with **Undo** and **Say why**: an optional one-line reason. The
+     point stays in the file (`State: declined`, `Declined:`, `Declined
+     because:`) as the record the agent reads in `read_review`, and
+     `add_comment` refuses an agent's point on the same file, side, lines and
+     quoted code, with the reason. An agent cannot remove, reword or replace
+     a declined point.
+   - **Auto-approve**, a switch under Send, per change: while it is on, every
+     agent point and agent reply counts as approved for your send. Only the page
+     turns it on or off (`auto-approve:` in the front matter); no tool reaches
+     it, an agent is told it is on in `read_review`, a declined point never
+     goes, and Send stays your press and your confirmation.
 3. **Points not on a line of this diff**, folded after it, each with the reason:
    written against an older head whose lines have changed since, or on one
    commit's own diff. Nothing is dropped.
