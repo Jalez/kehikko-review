@@ -19,7 +19,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const OUT = process.env.SHOTS_DIR ?? join(tmpdir(), 'kehikko-review-shots')
 const WIDTHS = [900, 380, 280, 200]
 const THEMES = ['light', 'dark']
-const STATES = ['review', 'compose', 'apart']
+const STATES = ['review', 'compose', 'apart', 'alone']
 
 mkdirSync(OUT, { recursive: true })
 const { createServer } = await import('vite')
@@ -41,8 +41,11 @@ try {
         const name = `${state}-${width}-${theme}`
         await page.goto(`${origin}/dev/visual/review.html?state=${state}&theme=${theme}`)
         /* The diff parsed by the worker, and every open file's lines drawn. */
-        await page.locator('[data-comment="c-000000000001"]').waitFor({ state: 'visible', timeout: 30_000 })
-        await page.locator('[data-thread="gh-comment:7"]').waitFor({ state: 'visible', timeout: 10_000 })
+        if (state === 'alone') await page.locator('[data-located="yes"]').first().waitFor({ state: 'visible', timeout: 30_000 })
+        else {
+          await page.locator('[data-comment="c-000000000001"]').waitFor({ state: 'visible', timeout: 30_000 })
+          await page.locator('[data-thread="gh-comment:7"]').waitFor({ state: 'visible', timeout: 10_000 })
+        }
         if (state === 'compose') await page.locator('[data-testid="new-point"] textarea').waitFor({ state: 'visible', timeout: 10_000 })
         if (state === 'apart') {
           await page.locator('[data-testid="apart"] summary').click()
@@ -63,7 +66,7 @@ try {
           }).map((c) => c.getAttribute('data-comment'))
           return { scrolls: main.scrollWidth > main.clientWidth + 1, outside, misplaced, cards: cards.length }
         }, width)
-        if (fit.scrolls || fit.outside.length || fit.misplaced.length || !fit.cards) failures.push(`${name}: ${JSON.stringify(fit)}`)
+        if (fit.scrolls || fit.outside.length || fit.misplaced.length || (!fit.cards && state !== 'alone') || (fit.cards && state === 'alone')) failures.push(`${name}: ${JSON.stringify(fit)}`)
         if (state === 'compose') {
           await page.locator('[data-testid="new-point"]').scrollIntoViewIfNeeded()
           await page.screenshot({ path: join(OUT, `${name}.png`) })
