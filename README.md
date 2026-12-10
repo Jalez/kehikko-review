@@ -55,6 +55,15 @@ top to bottom:
    lists the points and the replies together. Replies alone, with no verdict,
    are a send of their own.
 
+**Looking at a change is Review with no points.** With no project open there
+is nowhere to keep a review, and Review is the change's diff alone, read-only.
+When another module points at lines of the change to show them
+(`context.location`, intent `show`), Review opens that file, marks the lines
+and scrolls to them, again each time it is pointed. This is what the Diff
+Viewer did; it is retired in favour of Review (the host's official list moves
+`kehikot.diff` to `retired`, `replacedBy: kehikot.review`, and offers each
+Diff Viewer container a swap, never removing one without a press).
+
 **Writing a point**: press a line number in the diff (the old column for a
 removed line), shift-press a second for a range, and write it in the box that
 opens under the line. The server checks every point against the change's real

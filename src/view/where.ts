@@ -66,4 +66,20 @@ export function placeOf(location: CodeLocation): Place {
   }
 }
 
+/** Lines somebody pointed at to be shown (not commented on), in the change on the page. */
+export interface Spot {
+  path: string
+  side: Side
+  from: number
+  to: number
+  /** When it was pointed: a second point at the same lines scrolls there again. */
+  at: string | null
+}
+
+/** A `show` pointing at this change by another module, as lines to open, mark and scroll to. Null for anything else. */
+export function spotOf(location: SharedLocation | null, change: string, self: string): Spot | null {
+  if (!location || location.change !== change || location.intent === 'comment' || location.by === self) return null
+  return { path: location.path, side: location.side, from: location.line, to: location.endLine ?? location.line, at: location.at ?? null }
+}
+
 export const placeLabel = (place: Place): string => `${place.path}:${place.start === place.line ? place.line : `${place.start}-${place.line}`}${place.side === 'old' ? ' (removed)' : ''}`

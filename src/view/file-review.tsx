@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react'
-import { Fragment, memo, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { FILE_LINES } from '@/diff/budget'
@@ -11,6 +11,7 @@ import type { Thread } from '../../forge/threads.ts'
 import type { Comment, Proof, ReplyDraft, Side } from '../../review/shape.ts'
 
 import type { Pinned } from './placed.ts'
+import type { Spot } from './where.ts'
 
 /**
  * One file of the change, with its points under the lines they are on, as a tracker shows them.
@@ -75,7 +76,7 @@ function Gutter({ n, side, path, file, onPick }: { n: number | null; side: Side;
   )
 }
 
-function Line({ line, path, file, picked, covered, onPick }: { line: DiffLine; path: string; file: number; picked: boolean; covered: boolean; onPick: OnPick | null }) {
+function Line({ line, path, file, picked, covered, located = false, onPick }: { line: DiffLine; path: string; file: number; picked: boolean; covered: boolean; located?: boolean; onPick: OnPick | null }) {
   /* A note — git's `\ No newline at end of file` — is neither side: no number, no wash, nothing to comment on. */
   const wash = picked ? 'bg-pick' : line.kind === 'add' ? 'bg-add' : line.kind === 'del' ? 'bg-del' : ''
   const mark = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : line.kind === 'note' ? '\\' : ' '
@@ -83,7 +84,8 @@ function Line({ line, path, file, picked, covered, onPick }: { line: DiffLine; p
   const pick = line.kind === 'note' ? null : onPick
   return (
     <div
-      className={cn('diff-row', wash, covered && 'shadow-[inset_2px_0_0_0_var(--agent)]')}
+      className={cn('diff-row', wash, covered && 'shadow-[inset_2px_0_0_0_var(--agent)]', located && 'outline outline-2 -outline-offset-2 outline-primary')}
+      data-located={located ? 'yes' : undefined}
       data-line-old={line.old ?? undefined}
       data-line-new={line.new ?? undefined}
       data-picked={picked ? 'yes' : undefined}
@@ -117,7 +119,10 @@ export const FileReview = memo(function FileReview({
   renderCard,
   renderThread,
   autoApproved: _autoApproved = false,
+  spot = null,
 }: {
+  /** Lines another module pointed at in this file, to be marked and scrolled to. */
+  spot?: Spot | null
   /** Auto-approve is on: every agent card says so, so the switch redraws every file. */
   autoApproved?: boolean
   head: FileHead
@@ -157,7 +162,18 @@ export const FileReview = memo(function FileReview({
 
   /* A file with points on it is drawn whole: a point that is there and not on screen looks lost. */
   const [shown, setShown] = useState(FILE_LINES)
-  const whole = comments.length > 0 || threads.length > 0 || pick !== null
+  const whole = comments.length > 0 || threads.length > 0 || pick !== null || spot !== null
+  /* Scrolled to whenever somebody points (a repeat included), once its lines are drawn. */
+  const box = useRef<HTMLDetailsElement | null>(null)
+  useEffect(() => {
+    if (!spot || !file) return
+    ;(box.current?.querySelector('[data-located="yes"]') ?? box.current)?.scrollIntoView({ block: 'center', behavior: 'auto' })
+  }, [spot?.at, spot?.from, spot?.to, spot?.side, file]) // eslint-disable-line react-hooks/exhaustive-deps
+  const located = (line: DiffLine): boolean => {
+    if (!spot || line.kind === 'note') return false
+    const n = on(line, spot.side)
+    return n !== null && n >= spot.from && n <= spot.to
+  }
 
   const rows: ({ at: 'hunk'; header: string } | { at: 'line'; line: DiffLine })[] = []
   let cut = 0
@@ -188,6 +204,7 @@ export const FileReview = memo(function FileReview({
 
   return (
     <details
+      ref={box}
       open={open}
       onToggle={(e) => {
         /* Guarded: `<details>` fires `toggle` on its first render when `open` is set, and an
@@ -284,6 +301,7 @@ export const FileReview = memo(function FileReview({
                   file={head.at}
                   picked={picked}
                   covered={!picked && comments.some((c) => covers(c, line))}
+                  located={located(line)}
                   onPick={onPick}
                 />
                 {here.length || talk.length || composing ? (

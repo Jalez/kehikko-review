@@ -16,7 +16,7 @@ import { Replies } from './replies.tsx'
 import { ThreadCard, type ThreadActions } from './thread.tsx'
 import type { Thread } from '../../forge/threads.ts'
 import { ReviewDiff } from './review-diff.tsx'
-import { codeLabel, type Place } from './where.ts'
+import { codeLabel, type Place, type Spot } from './where.ts'
 
 /**
  * The review, as one container: what a person reads top to bottom and sends once.
@@ -88,6 +88,7 @@ export function ReviewDocument({
   diff,
   onDiffAgain,
   threads = null,
+  spot = null,
   asked,
   onAsked,
   actions,
@@ -107,6 +108,8 @@ export function ReviewDocument({
   onDiffAgain(): void
   /** The threads the change has on the tracker, once read; null while they are not. */
   threads?: readonly Thread[] | null
+  /** Lines another module pointed at to be shown: their file opens, they are marked and scrolled to. */
+  spot?: Spot | null
   /** A place somebody asked for a comment at (`context.location`, intent `comment`). */
   asked: Place | null
   /** The new point at `asked` was saved or cancelled. */
@@ -427,6 +430,7 @@ export function ReviewDocument({
           replies={draft.replies}
           renderThread={renderThread}
           autoApproved={Boolean(draft.autoApprove)}
+          spot={spot}
         />
       ) : (
         <section className="flex min-w-0 flex-col gap-1.5" aria-label="Points">
