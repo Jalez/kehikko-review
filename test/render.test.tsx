@@ -158,6 +158,8 @@ function fakeApi(start: Partial<Draft> = {}, threads: Thread[] = []) {
     patches: 0,
     threadReads: 0,
     keptReplies: [] as string[],
+    declined: [] as unknown[][],
+    auto: [] as boolean[],
     drafted: [] as string[][],
   }
   const state = { draft: { ...emptyDraft(changeOf(target)), ...start } as Draft, threads }
@@ -172,6 +174,21 @@ function fakeApi(start: Partial<Draft> = {}, threads: Thread[] = []) {
     draftReply: (_p, _u, thread, body) => {
       calls.drafted.push([thread, body])
       state.draft = { ...state.draft, replies: [...state.draft.replies, { id: `r-00000000000${state.draft.replies.length + 1}`, thread, where: 'src/one.ts:11', from: 'ada', said: 'x', body, todo: '', by: 'person', at: AT }] }
+      return Promise.resolve(state.draft)
+    },
+    decline: (_p, _u, id, reason) => {
+      calls.declined.push(['decline', id, reason])
+      state.draft = { ...state.draft, comments: state.draft.comments.map((c) => (c.id === id ? { ...c, declined: { at: AT, ...(reason ? { reason } : {}) } } : c)) }
+      return Promise.resolve(state.draft)
+    },
+    undecline: (_p, _u, id) => {
+      calls.declined.push(['undo', id])
+      state.draft = { ...state.draft, comments: state.draft.comments.map((c) => (c.id === id ? (({ declined: _d, ...rest }) => rest)(c) : c)) }
+      return Promise.resolve(state.draft)
+    },
+    autoApprove: (_p, _u, on) => {
+      calls.auto.push(on)
+      state.draft = on ? { ...state.draft, autoApprove: AT } : (({ autoApprove: _a, ...rest }) => rest)(state.draft)
       return Promise.resolve(state.draft)
     },
     keepReply: (_p, _u, id) => {
@@ -615,6 +632,38 @@ describe('what the person does with a point', () => {
     expect(calls.dropped).toEqual([])
     fireEvent.click(within(card('c-2')).getByRole('button', { name: 'Remove it?' }))
     await waitFor(() => expect(calls.dropped).toEqual(['c-2']))
+  })
+
+  test('Decline takes an agent’s point out of the diff, with Undo and an optional reason the agent reads', async () => {
+    const { calls } = await opened({ comments: [comment({ id: 'c-1', by: 'agent' })] })
+    expect(within(card('c-1')).queryByRole('button', { name: 'Remove' })).toBeNull()
+    fireEvent.click(within(card('c-1')).getByRole('button', { name: 'Decline' }))
+    await waitFor(() => expect(card('c-1').getAttribute('data-state')).toBe('declined'))
+    expect(calls.declined).toEqual([['decline', 'c-1', undefined]])
+    /* Its words are gone from the diff; one line says it was declined. */
+    expect(card('c-1').textContent).not.toContain('words of c-1')
+    expect(screen.getByTestId('diff-sum').textContent).toContain('0 draft points')
+    fireEvent.click(within(card('c-1')).getByRole('button', { name: 'Say why' }))
+    fireEvent.change(within(card('c-1')).getByLabelText(/Why you declined it/), { target: { value: 'On purpose.' } })
+    fireEvent.click(within(card('c-1')).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(card('c-1').textContent).toContain('“On purpose.”'))
+    fireEvent.click(within(card('c-1')).getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(card('c-1').getAttribute('data-state')).toBe('draft'))
+    expect(calls.declined.at(-1)).toEqual(['undo', 'c-1'])
+  })
+
+  test('auto-approve is the person’s switch: agents’ points then go with Send, still confirmed, a declined one not', async () => {
+    const { calls } = await opened({ comments: [comment({ id: 'c-1', by: 'agent' }), comment({ id: 'c-2', by: 'agent', line: 12, declined: { at: AT } })], verdict: 'comment', summary: 'x' })
+    const box = within(screen.getByTestId('auto-approve')).getByRole('checkbox') as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    await waitFor(() => expect(calls.auto).toEqual([true]))
+    await waitFor(() => expect(within(card('c-1')).getByText('auto-approved')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Send review…' }))
+    const confirm = within(await screen.findByTestId('confirm'))
+    expect(confirm.getByText(/1 point, 1 of them drafted by an agent and auto-approved/)).toBeTruthy()
+    fireEvent.click(confirm.getByRole('button', { name: 'Post it to GitHub' }))
+    await waitFor(() => expect(calls.sent[0]?.ids).toEqual(['c-1']))
   })
 
   test('Edit rewords a point in place', async () => {

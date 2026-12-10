@@ -30,6 +30,33 @@ const project = () => mkdtempSync(join(home, `p${(n += 1)}-`))
 const none = new URLSearchParams()
 const settle = (ms = 200) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * Wait for the news itself: until `heard` holds more than `after` items, checked on every turn of
+ * the event loop, with a deadline only so a test that hears nothing fails instead of hanging. A
+ * folder watcher's echo of a write may arrive late (it is one more `{ changed: true }`, which the page
+ * reads as "read again"), so a test asks for "news after this", never for an exact count by a clock.
+ */
+async function news(heard: readonly unknown[], after: number, deadline = 5000): Promise<void> {
+  const until = Date.now() + deadline
+  while (heard.length <= after) {
+    if (Date.now() > until) throw new Error(`no news within ${deadline} ms (heard ${heard.length}, waiting for more than ${after})`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+/** Wait until nothing more arrives for `quiet` ms: the echoes of earlier writes are all in. */
+async function quiet(heard: readonly unknown[], ms = 300): Promise<void> {
+  for (;;) {
+    const was = heard.length
+    await settle(ms)
+    if (heard.length === was) return
+  }
+}
+
+const allNews = (heard: readonly unknown[]) => {
+  for (const one of heard) expect(one).toEqual(NEWS)
+}
+
 type Closable = { close: () => void }
 const open: Closable[] = []
 function follow(projectPath: string, url = GH_URL): unknown[] {
@@ -87,12 +114,14 @@ describe('news is published where a review is written', () => {
     const dir = project()
     const w = world()
     const heard = follow(dir)
+    expect(heard).toEqual([NEWS])
     await w.post('/api/verdict', { projectPath: dir, url: GH_URL, verdict: 'comment', summary: 'Mine.' })
-    await settle()
-    expect(heard).toEqual([NEWS, NEWS])
+    await news(heard, 1)
+    await quiet(heard)
+    const before = heard.length
     await w.tool('add_comment', { project: dir, change: GH_URL, path: 'src/one.ts', line: 11, body: 'An agent\'s point.' })
-    await settle()
-    expect(heard).toEqual([NEWS, NEWS, NEWS])
+    await news(heard, before)
+    allNews(heard)
   })
 
   test('a run\'s send', async () => {
@@ -109,12 +138,10 @@ describe('news is published where a review is written', () => {
     expect(heard).toEqual([NEWS])
     const reply = await sendRun(w.deps, 'kehikot.caller', { project: dir, change: GH_URL, run: 'run-1' })
     expect(reply.status).toBe(200)
-    await settle()
-    /* At least one piece of news after the opening one. The send's first write watches the folder again,
-       and on a slow machine that watcher can see a later write of the same send after the settle window,
-       so the exact count is the clock's, not the code's. */
-    expect(heard.length).toBeGreaterThan(1)
-    for (const one of heard) expect(one).toEqual(NEWS)
+    /* News after the opening one. How many depends on how many writes the send made and whether the
+       watcher it restarted echoes them; each is the same "read again". */
+    await news(heard, 1)
+    allNews(heard)
   })
 
   test('a hand edit of the review file, seen by the watcher over the folder', async () => {
@@ -123,15 +150,21 @@ describe('news is published where a review is written', () => {
     await w.post('/api/verdict', { projectPath: dir, url: GH_URL, verdict: 'comment', summary: 'Mine.' })
     const heard = follow(dir)
     expect(watcherCount()).toBe(1)
+    /* The watcher may still echo the write above, which happened before it existed: let that pass first. */
+    await quiet(heard)
+    const before = heard.length
     const said = reviewText(dir, locate(GH_URL)!)
     if (!said.ok) throw new Error(said.error)
     writeFileSync(said.value.file, readFileSync(said.value.file, 'utf8').replace('Mine.', 'Edited by hand.'))
-    await settle()
-    expect(heard).toEqual([NEWS, NEWS])
-    /* Another file in the same folder is not this review's news. */
+    await news(heard, before)
+    allNews(heard)
+    /* Another file in the same folder is not this review's news: once the hand edit is quiet, a stray
+       file brings nothing. Nothing can be waited for here; what is checked is that a quiet folder stays so. */
+    await quiet(heard)
+    const settled = heard.length
     writeFileSync(join(said.value.file, '..', 'stray.txt'), 'x')
-    await settle()
-    expect(heard).toEqual([NEWS, NEWS])
+    await settle(400)
+    expect(heard.length).toBe(settled)
   })
 
   test('a page that opened before the review folder existed is watched from the first write on', async () => {
@@ -141,15 +174,14 @@ describe('news is published where a review is written', () => {
     expect(watcherCount()).toBe(0)
     await w.post('/api/verdict', { projectPath: dir, url: GH_URL, verdict: 'comment', summary: 'Mine.' })
     expect(watcherCount()).toBe(1)
-    await settle(500)
-    /* The write's own news; on a slow machine the new watcher's echo of it can come after the settle window. */
+    /* The write's own news, then whatever the new watcher echoes of it. */
+    await news(heard, 1)
+    await quiet(heard)
     const before = heard.length
-    expect(before).toBeGreaterThan(1)
     const said = reviewText(dir, locate(GH_URL)!)
     if (!said.ok) throw new Error(said.error)
     writeFileSync(said.value.file, readFileSync(said.value.file, 'utf8').replace('Mine.', 'Edited by hand.'))
-    await settle()
-    expect(heard.length).toBeGreaterThan(before)
-    for (const one of heard) expect(one).toEqual(NEWS)
+    await news(heard, before)
+    allNews(heard)
   })
 })

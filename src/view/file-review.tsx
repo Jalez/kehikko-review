@@ -99,7 +99,8 @@ function Line({ line, path, file, picked, covered, onPick }: { line: DiffLine; p
 
 /** Whether a line is one of the lines a point covers, in the point's own column. */
 const covers = (comment: Comment, line: DiffLine): boolean => {
-  if (line.kind === 'note') return false
+  /* A declined point's lines are not marked: it is out of the review. */
+  if (line.kind === 'note' || comment.declined) return false
   const n = on(line, comment.side)
   return n !== null && n >= (comment.startLine ?? comment.line) && n <= comment.line
 }
@@ -115,7 +116,10 @@ export const FileReview = memo(function FileReview({
   composer,
   renderCard,
   renderThread,
+  autoApproved: _autoApproved = false,
 }: {
+  /** Auto-approve is on: every agent card says so, so the switch redraws every file. */
+  autoApproved?: boolean
   head: FileHead
   open: boolean
   onToggle(file: number): void
@@ -176,7 +180,7 @@ export const FileReview = memo(function FileReview({
     }
   }
 
-  const drafts = comments.filter((c) => !c.sent).length
+  const drafts = comments.filter((c) => !c.sent && !c.declined).length
   const printed = (side: Side, n: number | undefined) => file !== null && file.hunks.some((h) => h.lines.some((l) => l.kind !== 'note' && on(l, side) === n))
   const lost = file ? comments.filter((c) => !printed(c.side, c.line)) : NONE
   const lostThreads = file ? threads.filter((t) => !printed(t.side ?? 'new', t.line)) : NO_THREADS

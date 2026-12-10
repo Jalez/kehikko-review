@@ -12,6 +12,7 @@ import {
   MAX_PICTURE_BYTES,
   MAX_PROOFS,
   MAX_QUOTE,
+  MAX_DECLINE_REASON,
   MAX_REPLIES,
   MAX_SAID,
   MAX_SENT_LOG,
@@ -108,7 +109,7 @@ export type Status = 'empty' | 'draft' | 'sent'
 
 /** Where the review stands, in one word, for the front matter. Derived; never read back as data. */
 export function statusOf(draft: Draft): Status {
-  const waiting = draft.comments.some((c) => !c.sent) || draft.replies.some((r) => !r.sent) || draft.summary.trim() !== '' || draft.verdict !== null
+  const waiting = draft.comments.some((c) => !c.sent && !c.declined) || draft.replies.some((r) => !r.sent) || draft.summary.trim() !== '' || draft.verdict !== null
   if (waiting) return 'draft'
   if (draft.sent.length || draft.comments.some((c) => c.sent) || draft.replies.some((r) => r.sent)) return 'sent'
   return draft.evidence.length ? 'draft' : 'empty'
@@ -133,6 +134,7 @@ export function writeReview(draft: Draft, key: string): string {
   out.push(`verdict: ${draft.verdict ?? 'none'}`)
   if (draft.verdictBy) out.push(`verdict-by: ${draft.verdictBy}`)
   if (draft.summaryBy) out.push(`summary-by: ${draft.summaryBy}`)
+  if (draft.autoApprove) out.push(`auto-approve: ${draft.autoApprove}`)
   if (p) out.push(`door: ${p.door}`, `uiux: ${yesNo(p.uiux)}`)
   out.push(`status: ${statusOf(draft)}`, '---', '', `# Review of ${inline(spell(draft.change))}`, '')
 
@@ -180,6 +182,10 @@ export function writeReview(draft: Draft, key: string): string {
       if (c.sent.folded) bullet('Folded', 'yes')
     }
     if (c.resolved !== undefined) bullet('Resolved', c.resolved)
+    if (c.declined) {
+      bullet('Declined', c.declined.at)
+      if (c.declined.reason !== undefined) bullet('Declined because', c.declined.reason)
+    }
     const m = c.meta
     if (m) {
       bullet('Severity', m.severity)
@@ -435,7 +441,7 @@ function parse(text: string): Draft {
   /* ---- front matter ---- */
   c.exact('---')
   const head: Record<string, { value: string; at: number }> = {}
-  const order = ['review', 'change', 'head', 'verdict', 'verdict-by', 'summary-by', 'door', 'uiux', 'status']
+  const order = ['review', 'change', 'head', 'verdict', 'verdict-by', 'summary-by', 'auto-approve', 'door', 'uiux', 'status']
   let last = -1
   for (;;) {
     const at = c.line
@@ -464,6 +470,7 @@ function parse(text: string): Draft {
   const verdict: Verdict | null = verdictAt.value === 'none' ? null : oneOf(verdictAt.value, VERDICTS, verdictAt.at, 'verdict')
   const verdictBy = head['verdict-by'] ? by(head['verdict-by'].value, head['verdict-by'].at) : undefined
   const summaryBy = head['summary-by'] ? by(head['summary-by'].value, head['summary-by'].at) : undefined
+  const autoApprove = head['auto-approve'] ? time(head['auto-approve'].value, head['auto-approve'].at) : undefined
   const door = head.door ? oneOf(head.door.value, ['one-way', 'two-way'] as const, head.door.at, 'door') : undefined
   const uiux = head.uiux ? oneOf(head.uiux.value, ['yes', 'no'] as const, head.uiux.at, 'uiux') === 'yes' : undefined
   if ((door === undefined) !== (uiux === undefined)) throw new Unreadable(front('status').at, 'door and uiux come together, from a run’s proposal')
@@ -598,6 +605,7 @@ function parse(text: string): Draft {
     verdict,
     sent,
     ...(summaryBy ? { summaryBy } : {}),
+    ...(autoApprove ? { autoApprove } : {}),
     ...(verdictBy ? { verdictBy } : {}),
     ...(proposal ? { proposal } : {}),
     ...(headSha ? { head: headSha } : {}),
@@ -632,6 +640,8 @@ function point(c: Cursor): Comment {
   const sentTo = sentAt !== undefined ? f.maybe('Sent to') : undefined
   const folded = sentAt !== undefined ? f.maybe('Folded') : undefined
   const resolved = f.maybe('Resolved')
+  const declinedAt = f.maybe('Declined')
+  const declinedBecause = declinedAt !== undefined ? f.maybe('Declined because') : undefined
   let meta: Meta | undefined
   const severity = f.maybe('Severity')
   if (severity !== undefined) {
@@ -680,7 +690,11 @@ function point(c: Cursor): Comment {
     ...(meta ? { meta } : {}),
     ...(kept !== undefined ? { kept: time(kept, at) } : {}),
     ...(resolved !== undefined ? { resolved: time(resolved, at) } : {}),
+    ...(declinedAt !== undefined
+      ? { declined: { at: time(declinedAt, at), ...(declinedBecause !== undefined ? { reason: bounded(declinedBecause, MAX_DECLINE_REASON, at, 'Declined because') } : {}) } }
+      : {}),
   }
+  if (comment.declined && (comment.sent || comment.kept || comment.by !== 'agent')) throw new Unreadable(at, 'only an agent’s unsent point that was not kept is declined')
   if (resolved !== undefined && !comment.sent) throw new Unreadable(at, 'only a sent point is resolved')
   if (stateOf(comment) !== state) throw new Unreadable(at, `State says ${state}, and what is written says ${stateOf(comment)}`)
   return comment

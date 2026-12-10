@@ -164,6 +164,9 @@ export function PointCard({
   onDrop,
   onKeep,
   onResolve,
+  onDecline,
+  onUndecline,
+  autoApproved = false,
 }: {
   comment: Comment
   /** Why this point is not against the current code, when it is not. */
@@ -178,6 +181,11 @@ export function PointCard({
   onDrop(id: string): Promise<void>
   onKeep(id: string): Promise<void>
   onResolve(id: string, resolved: boolean): Promise<void>
+  /** Decline an agent's point (with a reason, or none), and take that back. Absent, it is not offered. */
+  onDecline?(id: string, reason?: string): Promise<void>
+  onUndecline?(id: string): Promise<void>
+  /** The person has auto-approve on: an agent's draft goes out with the review as it is. */
+  autoApproved?: boolean
 }) {
   /* A reword somebody was in the middle of when the page reloaded reopens. */
   const holding = useHolding()
@@ -196,6 +204,8 @@ export function PointCard({
       setArmed(false)
     })
   }
+
+  if (comment.declined) return <Declined comment={comment} onUndecline={onUndecline} onDecline={onDecline} />
 
   if (editing) {
     return (
@@ -223,7 +233,7 @@ export function PointCard({
       <div className="flex min-w-0 flex-wrap items-center gap-1">
         <Who by={comment.by} />
         <Badge variant={state === 'draft' ? 'outline' : 'secondary'} className="px-1.5 text-[0.65rem]">
-          {STATE_WORD[state]}
+          {state === 'draft' && autoApproved && comment.by === 'agent' ? 'auto-approved' : STATE_WORD[state]}
           {comment.sent?.folded ? ', in the summary' : ''}
         </Badge>
         {comment.meta ? (
@@ -277,16 +287,23 @@ export function PointCard({
                 Approve
               </Button>
             ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className={cn(SMALL, armed && 'text-destructive')}
-              onBlur={() => setArmed(false)}
-              onClick={() => (armed ? act(onDrop(comment.id)) : setArmed(true))}
-            >
-              {armed ? 'Remove it?' : 'Remove'}
-            </Button>
+            {/* An agent's point not approved is declined, not removed: the agent is told, and it does not come back. */}
+            {comment.by === 'agent' && !comment.kept && onDecline ? (
+              <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => act(onDecline(comment.id))}>
+                Decline
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={cn(SMALL, armed && 'text-destructive')}
+                onBlur={() => setArmed(false)}
+                onClick={() => (armed ? act(onDrop(comment.id)) : setArmed(true))}
+              >
+                {armed ? 'Remove it?' : 'Remove'}
+              </Button>
+            )}
           </>
         )}
       </div>
@@ -295,7 +312,61 @@ export function PointCard({
 }
 
 /* `kept` in the file; Approve on the page, which is the person's word for it. */
-const STATE_WORD: Record<PointState, string> = { draft: 'draft', kept: 'approved', sent: 'sent', resolved: 'resolved' }
+const STATE_WORD: Record<PointState, string> = { draft: 'draft', kept: 'approved', sent: 'sent', resolved: 'resolved', declined: 'declined' }
+
+/**
+ * A point the person declined, where it was: one line, with Undo, and the reason the agent reads —
+ * optional, added or changed here. Its words are gone from the diff; the file keeps them as the record.
+ */
+function Declined({ comment, onUndecline, onDecline }: { comment: Comment; onUndecline?(id: string): Promise<void>; onDecline?(id: string, reason?: string): Promise<void> }) {
+  const [why, setWhy] = useState(comment.declined?.reason ?? '')
+  const [writing, setWriting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const act = (does: Promise<void> | undefined, after?: () => void) => {
+    setError(null)
+    does?.then(() => after?.()).catch((e: unknown) => setError(say(e)))
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-1 rounded-md border border-dashed bg-background px-2 py-1 font-sans text-[0.7rem] leading-4 text-muted-foreground" data-comment={comment.id} data-state="declined">
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        <span className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
+          You declined an agent’s point here{comment.declined?.reason ? `: “${comment.declined.reason}”` : '.'} The agent is told and will not raise it again.
+        </span>
+        {!writing ? (
+          <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => setWriting(true)}>
+            {comment.declined?.reason ? 'Change the reason' : 'Say why'}
+          </Button>
+        ) : null}
+        <Button type="button" variant="outline" size="sm" className={SMALL} onClick={() => act(onUndecline?.(comment.id))}>
+          Undo
+        </Button>
+      </div>
+      {writing ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <input
+            aria-label="Why you declined it (the agent reads this)"
+            className="min-w-0 flex-1 rounded-md border bg-background px-1.5 py-0.5 text-[0.7rem] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            maxLength={600}
+            value={why}
+            placeholder="Optional"
+            onChange={(e) => setWhy(e.target.value)}
+          />
+          <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => setWriting(false)}>
+            Cancel
+          </Button>
+          <Button type="button" size="sm" className={SMALL} onClick={() => act(onDecline?.(comment.id, why), () => setWriting(false))}>
+            Save
+          </Button>
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="rounded-md border border-del-mark/50 bg-del px-2 py-1 text-foreground">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
 
 const SEVERITY_WORD: Record<Severity, string> = { blocking: 'Blocking', risk: 'Risk', nice: 'Nice to have' }
 const EVIDENCE_WORD: Record<EvidenceKind, string> = { line: 'Line', test: 'Test', doc: 'Document', practice: 'Practice' }

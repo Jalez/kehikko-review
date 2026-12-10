@@ -15,6 +15,7 @@ import {
   MAX_PATH_STEP,
   MAX_PATH_STEPS,
   MAX_REASON,
+  MAX_DECLINE_REASON,
   MAX_REF,
   RULINGS,
   RUN,
@@ -326,7 +327,7 @@ export function takeProposal(draft: Draft, which: 'summary' | 'verdict', run: un
 export const ofRun = (comment: Comment, run: string): boolean => comment.by === 'agent' && !comment.sent && comment.meta?.run === run
 
 /** Whether a re-run may replace it: one of the run's own points that the person has not kept. */
-export const replaceable = (comment: Comment, run: string): boolean => ofRun(comment, run) && !comment.kept
+export const replaceable = (comment: Comment, run: string): boolean => ofRun(comment, run) && !comment.kept && !comment.declined
 
 /**
  * A re-run's clean slate: that run's unsent agent comments the person has not kept go, with the
@@ -378,6 +379,11 @@ export function addComment(
     return { ok: false, error: `This draft already holds ${MAX_COMMENTS} unsent comments. Send or drop some before adding more.` }
   }
   const { anchor } = place
+  /* A point the person declined does not come back from an agent, on a re-run or otherwise. */
+  if (by === 'agent') {
+    const like = declinedLike(draft, { path: anchor.path, side: anchor.side, line: anchor.line, startLine: anchor.startLine, quote: anchor.quote })
+    if (like) return { ok: false, error: DECLINED(like.declined?.reason) }
+  }
   const comment: Comment = {
     id,
     view: place.view,
@@ -431,6 +437,7 @@ export function rewordComment(draft: Draft, id: unknown, body: string, now: stri
   if (was.sent) return { ok: false, error: ALREADY_SENT }
   if (who === 'agent' && was.by === 'person') return { ok: false, error: PERSONS_OWN }
   if (who === 'agent' && was.kept) return { ok: false, error: PERSONS_KEPT }
+  if (was.declined) return { ok: false, error: who === 'agent' ? DECLINED(was.declined.reason) : 'That point is declined. Undo it first.' }
   /* The person editing an agent's words is the person deciding to keep the point, in their words. */
   const kept = who === 'person' && was.by === 'agent' && !was.kept ? { kept: now } : {}
   return { ok: true, draft: { ...draft, comments: draft.comments.map((c) => (c === was ? { ...c, body, editedAt: now, ...kept } : c)) } }
@@ -442,6 +449,8 @@ export function dropComment(draft: Draft, id: unknown, who: By = 'person'): Chan
   if (was.sent) return { ok: false, error: ALREADY_SENT }
   if (who === 'agent' && was.by === 'person') return { ok: false, error: PERSONS_OWN }
   if (who === 'agent' && was.kept) return { ok: false, error: PERSONS_KEPT }
+  /* The record of a decline is the person's: an agent does not remove it. */
+  if (who === 'agent' && was.declined) return { ok: false, error: DECLINED(was.declined.reason) }
   /* Evidence an agent attached to the point goes with it; the person's own evidence stays, unattached. */
   const goes = (p: Proof) => p.point === was.id && p.by === 'agent'
   return {
@@ -467,6 +476,7 @@ export function keepComment(draft: Draft, id: unknown, now: string): Changed {
   if (was.sent) return { ok: false, error: ALREADY_SENT }
   if (was.by === 'person') return { ok: false, error: 'That point is your own; there is nothing to keep.' }
   if (was.kept) return { ok: true, draft }
+  if (was.declined) return { ok: false, error: 'That point is declined. Undo it first.' }
   return { ok: true, draft: { ...draft, comments: draft.comments.map((c) => (c === was ? { ...c, kept: now } : c)) } }
 }
 
@@ -479,8 +489,62 @@ export function resolveComment(draft: Draft, id: unknown, resolved: boolean, now
   return { ok: true, draft: { ...draft, comments: draft.comments.map((c) => (c === was ? next : c)) } }
 }
 
-/** Whether the person's send may post this comment: unsent, and theirs or kept by them. */
-export const personMaySend = (comment: Comment): boolean => !comment.sent && (comment.by === 'person' || Boolean(comment.kept))
+/**
+ * Whether the person's send may post this comment: unsent, not declined, and theirs, kept by them,
+ * or an agent's while they have auto-approve on for this change.
+ */
+export const personMaySend = (comment: Comment, draft?: Pick<Draft, 'autoApprove'>): boolean =>
+  !comment.sent && !comment.declined && (comment.by === 'person' || Boolean(comment.kept) || (comment.by === 'agent' && Boolean(draft?.autoApprove)))
+
+/** What an agent is told about a point the person declined. */
+export const DECLINED = (reason: string | undefined): string =>
+  `The person declined that point${reason ? `: “${reason}”` : ' (they gave no reason)'}. Do not raise it again; read_review lists what was declined.`
+
+/**
+ * The person declines an agent's point: it is not sent, leaves the diff, and stays in the file as the
+ * record an agent reads. The reason is optional. Only an agent's unsent point that was not approved:
+ * the person's own is removed instead.
+ */
+export function declineComment(draft: Draft, id: unknown, reason: unknown, now: string): Changed {
+  const was = find(draft, id)
+  if (!was) return { ok: false, error: NO_SUCH(id) }
+  if (was.sent) return { ok: false, error: ALREADY_SENT }
+  if (was.by === 'person') return { ok: false, error: 'That point is your own: remove it instead.' }
+  if (was.kept) return { ok: false, error: 'You approved that point. Remove it, or edit it.' }
+  const said = typeof reason === 'string' ? reason.replace(/\s+/g, ' ').trim() : ''
+  if (said.length > MAX_DECLINE_REASON) return { ok: false, error: `A reason is one line, at most ${MAX_DECLINE_REASON} characters.` }
+  const declined = { at: was.declined?.at ?? now, ...(said ? { reason: said } : {}) }
+  return { ok: true, draft: { ...draft, comments: draft.comments.map((c) => (c === was ? { ...c, declined } : c)) } }
+}
+
+/** Undo a decline: the point is a draft again, under its line. */
+export function undeclineComment(draft: Draft, id: unknown): Changed {
+  const was = find(draft, id)
+  if (!was) return { ok: false, error: NO_SUCH(id) }
+  if (!was.declined) return { ok: true, draft }
+  const { declined: _d, ...rest } = was
+  return { ok: true, draft: { ...draft, comments: draft.comments.map((c) => (c === was ? rest : c)) } }
+}
+
+/** The person switches auto-approve on or off for this change. */
+export const setAutoApprove = (draft: Draft, on: unknown, now: string): Changed => {
+  if (typeof on !== 'boolean') return { ok: false, error: 'Auto-approve is on or off.' }
+  if (on) return { ok: true, draft: draft.autoApprove ? draft : { ...draft, autoApprove: now } }
+  const { autoApprove: _a, ...rest } = draft
+  return { ok: true, draft: rest }
+}
+
+/** A declined point an agent's new one repeats: the same file, side, lines and quoted code. */
+export const declinedLike = (draft: Draft, anchor: Pick<Comment, 'path' | 'side' | 'line' | 'startLine' | 'quote'>): Comment | null =>
+  draft.comments.find(
+    (c) =>
+      c.declined &&
+      c.path === anchor.path &&
+      c.side === anchor.side &&
+      c.line === anchor.line &&
+      (c.startLine ?? c.line) === (anchor.startLine ?? anchor.line) &&
+      c.quote === anchor.quote,
+  ) ?? null
 
 /* ------------------------------------------------------------------ *
  * Evidence
@@ -538,7 +602,8 @@ export function keepReply(draft: Draft, id: unknown, now: string): Changed {
 }
 
 /** Whether the person's send may post a reply: theirs, or an agent's they approved or edited. */
-export const replyMaySend = (reply: ReplyDraft): boolean => !reply.sent && (reply.by === 'person' || Boolean(reply.kept) || Boolean(reply.editedAt))
+export const replyMaySend = (reply: ReplyDraft, draft?: Pick<Draft, 'autoApprove'>): boolean =>
+  !reply.sent && (reply.by === 'person' || Boolean(reply.kept) || Boolean(reply.editedAt) || Boolean(draft?.autoApprove))
 
 export function dropReply(draft: Draft, id: unknown): Changed {
   const was = findReply(draft, id)

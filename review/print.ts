@@ -122,8 +122,9 @@ export function printMeta(meta: Meta): string[] {
 }
 
 export function printDraft(draft: Draft): string {
-  const waiting = draft.comments.filter((c) => !c.sent)
+  const waiting = draft.comments.filter((c) => !c.sent && !c.declined)
   const gone = draft.comments.filter((c) => c.sent)
+  const declined = draft.comments.filter((c) => c.declined)
   const out = [
     `Review of ${spell(draft.change)} — ${draft.change.url}`,
     `Verdict proposed: ${draft.verdict ?? 'none yet'}`,
@@ -132,6 +133,13 @@ export function printDraft(draft: Draft): string {
     `${waiting.length} draft comment${waiting.length === 1 ? '' : 's'} not yet sent${waiting.length ? ':' : '.'}`,
     ...waiting.map(printComment),
   ]
+  if (draft.autoApprove) {
+    out.push('', `Auto-approve is ON for this change (the person switched it on at ${draft.autoApprove}): your points and replies go out with the person’s review when THEY press Send, without a separate approval. Be as careful as if each were read; it may not be.`)
+  }
+  if (declined.length) {
+    out.push('', `${declined.length} point${declined.length === 1 ? '' : 's'} the person DECLINED. Do not raise ${declined.length === 1 ? 'it' : 'them'} again: add_comment refuses the same file, lines and code.`)
+    for (const c of declined) out.push(`- [${c.id}] ${c.path}:${c.startLine !== undefined ? `${c.startLine}-` : ''}${c.line} (${c.side}) — ${c.declined?.reason ? `because: “${c.declined.reason}”` : 'no reason given'}`, ...c.body.split('\n').map((l) => `    ${l}`))
+  }
   const p = draft.proposal
   if (p) {
     out.push(
@@ -151,7 +159,7 @@ export function printDraft(draft: Draft): string {
     out.push('', `Replies to review comments received (${draft.replies.length}):`)
     for (const r of draft.replies) {
       out.push(
-        `- [${r.id}] to ${r.from} on ${r.where} (${r.thread}) — by ${r.by === 'agent' ? 'an agent' : 'the person'}${r.editedAt ? ', edited by the person' : ''}, ${r.sent ? 'POSTED' : 'draft'}`,
+        `- [${r.id}] to ${r.from} on ${r.where} (${r.thread}) — by ${r.by === 'agent' ? 'an agent' : 'the person'}${r.editedAt ? ', edited by the person' : r.kept ? ', approved by the person' : ''}, ${r.sent ? 'POSTED' : 'draft'}`,
         ...r.body.split('\n').map((l) => `    ${l}`),
         ...(r.todo ? [`  to change: ${r.todo.split('\n').join(' / ')}`] : []),
       )

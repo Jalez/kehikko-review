@@ -102,6 +102,12 @@ export interface Api {
   draftReply(projectPath: string, url: string, thread: string, body: string): Promise<Draft>
   /** The person approves an agent's reply as it is. */
   keepReply(projectPath: string, url: string, id: string): Promise<Draft>
+  /** The person declines an agent's point, with a reason or none; the agent reads it in the review. */
+  decline(projectPath: string, url: string, id: string, reason?: string): Promise<Draft>
+  /** Undo a decline. */
+  undecline(projectPath: string, url: string, id: string): Promise<Draft>
+  /** The person switches auto-approve on or off for this change. */
+  autoApprove(projectPath: string, url: string, on: boolean): Promise<Draft>
 }
 
 type Body = { ok?: boolean; error?: string } & Record<string, unknown>
@@ -159,6 +165,9 @@ export const api: Api = {
   threads: async (projectPath, url) => ((await get('threads', { projectPath, url })).threads as Thread[]) ?? [],
   draftReply: async (projectPath, url, thread, body) => (await post('reply', { projectPath, url, thread, body })).draft as Draft,
   keepReply: async (projectPath, url, id) => (await post('reply/keep', { projectPath, url, id })).draft as Draft,
+  decline: async (projectPath, url, id, reason) => (await post('comment/decline', { projectPath, url, id, ...(reason !== undefined ? { reason } : {}) })).draft as Draft,
+  undecline: async (projectPath, url, id) => (await post('comment/undecline', { projectPath, url, id })).draft as Draft,
+  autoApprove: async (projectPath, url, on) => (await post('auto-approve', { projectPath, url, on })).draft as Draft,
   send: async (projectPath, url, confirmed) => {
     const body = await post('send', { projectPath, url, ...confirmed })
     return { draft: body.draft as Draft, report: body.report as Report }
