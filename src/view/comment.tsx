@@ -329,7 +329,7 @@ function Declined({ comment, onUndecline, onDecline }: { comment: Comment; onUnd
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-md border border-dashed bg-background px-2 py-1 font-sans text-[0.7rem] leading-4 text-muted-foreground" data-comment={comment.id} data-state="declined">
       <div className="flex min-w-0 flex-wrap items-center gap-1">
-        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        <span className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
           You declined an agent’s point here{comment.declined?.reason ? `: “${comment.declined.reason}”` : '.'} The agent is told and will not raise it again.
         </span>
         {!writing ? (

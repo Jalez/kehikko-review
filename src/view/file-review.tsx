@@ -99,7 +99,8 @@ function Line({ line, path, file, picked, covered, onPick }: { line: DiffLine; p
 
 /** Whether a line is one of the lines a point covers, in the point's own column. */
 const covers = (comment: Comment, line: DiffLine): boolean => {
-  if (line.kind === 'note') return false
+  /* A declined point's lines are not marked: it is out of the review. */
+  if (line.kind === 'note' || comment.declined) return false
   const n = on(line, comment.side)
   return n !== null && n >= (comment.startLine ?? comment.line) && n <= comment.line
 }
