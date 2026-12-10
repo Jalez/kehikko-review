@@ -187,9 +187,11 @@ export const FileReview = memo(function FileReview({
     >
       {/* A flex row whose middle part carries `min-w-0`: without it the path — one unbroken
           string — sizes the row, and the whole page scrolls sideways. */}
-      <summary className="flex cursor-pointer list-none items-start gap-1 px-2 py-1 text-[0.7rem] leading-4 hover:bg-accent marker:content-['']">
+      <summary className="flex cursor-pointer list-none flex-wrap items-start gap-1 px-2 py-1 text-[0.7rem] leading-4 hover:bg-accent marker:content-['']">
         <ChevronRight aria-hidden="true" className={cn('mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />
-        <span className="min-w-0 flex-1">
+        {/* At least eight rem before the counts give way: in a narrow frame they wrap under the
+            path rather than squeeze it into a column of letters. */}
+        <span className="min-w-0 flex-1 basis-32">
           <span className="font-mono [overflow-wrap:anywhere]">{head.path}</span>
           {head.from ? <span className="text-muted-foreground [overflow-wrap:anywhere]"> ← {head.from}</span> : null}
           <span className="ml-1 whitespace-nowrap text-muted-foreground">
