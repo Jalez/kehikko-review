@@ -136,6 +136,7 @@ export function ReviewDiff({
   const talks = useCallback((thread: Thread, own: ReplyDraft[]) => renderThread(thread, own, null), [renderThread])
   const repliesOf = (thread: Thread) => replies.filter((r) => r.thread === thread.id)
   const apartCount = placed.apart.length + placed.threadsApart.length
+  const talkCount = placed.conversation.reduce((n, t) => n + t.notes.length, 0)
 
   const drafts = comments.filter((c) => !c.sent).length
   const sent = comments.length - drafts
@@ -223,7 +224,7 @@ export function ReviewDiff({
       {placed.conversation.length ? (
         <details className="min-w-0 rounded-md border bg-card px-2 py-1 text-[0.7rem] leading-4" data-testid="conversation" open={placed.conversation.some((t) => !t.resolved && repliesOf(t).some((r) => !r.sent))}>
           <summary className="cursor-pointer text-muted-foreground">
-            The conversation — {placed.conversation.reduce((n, t) => n + t.notes.length, 0)} comments on the change as a whole
+            The conversation — {talkCount} {talkCount === 1 ? 'comment' : 'comments'} on the change as a whole
           </summary>
           <ul className="flex min-w-0 flex-col gap-1.5 pt-1">
             {placed.conversation.map((thread) => (
