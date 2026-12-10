@@ -12,9 +12,11 @@ import type { Host } from '@/wire/use-kehikot'
 import type { Api, ChangeRead } from '@/wire/api'
 
 import { ID } from '../../id.ts'
-import { short, type Comment, type Draft } from '../../review/shape.ts'
+import { short, type Comment, type Draft, type Proof } from '../../review/shape.ts'
 
 import { ReviewDocument, type DiffState } from './document.tsx'
+import { ReviewDiff } from './review-diff.tsx'
+import { spotOf } from './where.ts'
 import type { Thread } from '../../forge/threads.ts'
 import { HoldingContext, drafts, type Holding } from './holding.ts'
 import { ShotsView } from './shots.tsx'
@@ -288,6 +290,9 @@ export function ChangeReview({
     }
   }, [api, url, head, projectPath, threadsAgain])
 
+  /* ---- "show here": somebody pointed at lines of this change in another module; the diff opens there ---- */
+  const spot = useMemo(() => spotOf(location ?? null, refName, ID), [location, refName])
+
   const [login, setLogin] = useState<string | null>(null)
   const access = useMemo(
     () => (projectPath ? { src: (id: string) => api.evidenceUrl(projectPath, url, id), text: (id: string) => api.evidenceText(projectPath, url, id) } : null),
@@ -399,7 +404,7 @@ export function ChangeReview({
         {change.at === 'error' ? <Failure error={change.error} onAgain={() => setAgain((n) => n + 1)} /> : null}
 
         {!projectPath
-          ? note('No project is open, so there is nowhere to keep a review. Open a project in Kehikot to review.')
+          ? note('No project is open, so there is nowhere to keep a review: this is the change’s diff alone. Open a project in Kehikot to write points on it.')
           : draft.at === 'error'
             ? <Failure error={draft.error} onAgain={reread} />
             : null}
@@ -407,6 +412,29 @@ export function ChangeReview({
         {threadsSaid && showing === DOCUMENT ? note(threadsSaid) : null}
 
         {change.at === 'ok' && showing === SHOTS ? <ShotsView api={api} url={url} /> : null}
+
+        {/* No project: the change's diff alone, read-only — looking at a change is Review with no points. */}
+        {showing === DOCUMENT && !projectPath && change.at === 'ok' ? (
+          patch.at === 'ok' ? (
+            <ReviewDiff
+              handle={patch.value}
+              head={change.value.head}
+              comments={NO_COMMENTS}
+              proofs={NO_PROOFS}
+              canWrite={false}
+              asked={null}
+              onAsked={noop}
+              onAdd={refuseAdd}
+              renderCard={noCard}
+              renderThread={noCard}
+              spot={spot}
+            />
+          ) : patch.at === 'error' ? (
+            <Failure error={patch.error} onAgain={() => setDiffAgain((n) => n + 1)} />
+          ) : (
+            note('Reading the diff…')
+          )
+        ) : null}
 
         {showing === DOCUMENT && projectPath && draft.at === 'ok' && change.at === 'ok' ? (
           <ReviewDocument
@@ -419,6 +447,7 @@ export function ChangeReview({
             access={access!}
             diff={patch}
             threads={threads}
+            spot={spot}
             onDiffAgain={() => setDiffAgain((n) => n + 1)}
             asked={asked}
             onAsked={onAsked}
@@ -489,3 +518,9 @@ function safeHost(url: string): string {
     return ''
   }
 }
+
+const NO_COMMENTS: Comment[] = []
+const NO_PROOFS: Proof[] = []
+const noop = () => {}
+const noCard = () => null
+const refuseAdd = () => Promise.reject(new Error('No project is open, so there is nowhere to keep a point.'))

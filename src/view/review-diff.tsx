@@ -9,7 +9,7 @@ import type { Comment, Proof, ReplyDraft, Side } from '../../review/shape.ts'
 import { Composer } from './comment.tsx'
 import { FileReview, type Pick } from './file-review.tsx'
 import { asksOf, fileFor, place, steady, type Pinned } from './placed.ts'
-import { placeLabel, type Place } from './where.ts'
+import { placeLabel, type Place, type Spot } from './where.ts'
 
 /**
  * The change's diff with the review's points in it: every file listed, each point under its line,
@@ -30,7 +30,10 @@ export function ReviewDiff({
   replies = NO_REPLIES,
   renderThread,
   autoApproved = false,
+  spot = null,
 }: {
+  /** Lines another module pointed at to be shown: their file opens, they are marked and scrolled to. */
+  spot?: Spot | null
   /** Auto-approve is on for this change (it changes what every agent card says). */
   autoApproved?: boolean
   handle: PatchHandle
@@ -82,6 +85,12 @@ export function ReviewDiff({
   const openingRef = useRef(opening)
   openingRef.current = opening
   const onToggle = useCallback((at: number) => setMoved((m) => ({ ...m, [at]: !(m[at] ?? openingRef.current.open.has(at)) })), [])
+
+  /* ---- "show here": the file pointed at opens, every time it is pointed at (`at`) ---- */
+  const spotted = spot ? (fileFor(handle.index, { path: spot.path })?.at ?? -1) : -1
+  useEffect(() => {
+    if (spotted >= 0) setMoved((m) => (m[spotted] === true ? m : { ...m, [spotted]: true }))
+  }, [spotted, spot?.at])
 
   /* ---- picking lines for a new point ---- */
   const [pick, setPick] = useState<Pick | null>(null)
@@ -154,10 +163,12 @@ export function ReviewDiff({
         </span>
         <span className="rounded-sm bg-add px-1 text-add-mark">+{added}</span>
         <span className="rounded-sm bg-del px-1 text-del-mark">−{removed}</span>
-        <span>
-          · {drafts} draft {drafts === 1 ? 'point' : 'points'}
-          {sent ? `, ${sent} sent` : ''}
-        </span>
+        {canWrite ? (
+          <span>
+            · {drafts} draft {drafts === 1 ? 'point' : 'points'}
+            {sent ? `, ${sent} sent` : ''}
+          </span>
+        ) : null}
       </p>
       {canWrite ? (
         <p className="text-[0.7rem] leading-4 text-muted-foreground">Press a line number to write a point there; shift-press a second for a range.</p>
@@ -192,6 +203,7 @@ export function ReviewDiff({
           renderCard={cards}
           renderThread={talks}
           autoApproved={autoApproved}
+          spot={spotted === file.at ? spot : null}
         />
       ))}
 

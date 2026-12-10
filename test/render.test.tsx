@@ -500,10 +500,24 @@ describe('the review, as a document', () => {
     await screen.findByRole('article', { name: 'The review' })
   })
 
-  test('with no project open it says there is nowhere to keep a review', async () => {
-    render(<Screen host={host({ projectPath: null })} api={fakeApi().api} />)
-    await screen.findByText(/No project is open, so there is nowhere to keep a review/)
+  test('with no project open it is the change’s diff alone: no review, no points, no line to press', async () => {
+    const { container } = render(<Screen host={host({ projectPath: null })} api={fakeApi().api} />)
+    await screen.findByText(/No project is open, so there is nowhere to keep a review: this is the change’s diff alone/)
     expect(screen.queryByRole('article', { name: 'The review' })).toBeNull()
+    await waitFor(() => expect(container.querySelector('[data-file="src/one.ts"] .diff-row')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: /Comment on new line/ })).toBeNull()
+  })
+
+  test('“show here” from another module opens that file, marks the lines and is followed again when pointed again', async () => {
+    const show = (at: string, over: Partial<SharedLocation> = {}): SharedLocation => ({ change: 'gh#46', path: 'src/gone.ts', line: 1, endLine: 2, side: 'old', intent: 'show', by: 'kehikot.elsewhere', at, ...over })
+    const made = fakeApi()
+    const view = render(<Screen host={host({ location: show('t1') })} api={made.api} />)
+    await waitFor(() => expect([...view.container.querySelectorAll('[data-located="yes"]')].map((r) => r.getAttribute('data-line-old'))).toEqual(['1', '2']))
+    expect(view.container.querySelector('[data-file="src/gone.ts"]')?.getAttribute('data-open')).toBe('yes')
+    /* Its own pointing is not followed. */
+    view.rerender(<Screen host={host({ location: show('t2', { path: 'src/one.ts', line: 11, endLine: 11, side: 'new', by: 'kehikot.review' }) })} api={made.api} />)
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))))
+    expect(view.container.querySelector('[data-file="src/one.ts"] [data-located="yes"]')).toBeNull()
   })
 })
 

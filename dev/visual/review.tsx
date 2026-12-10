@@ -15,7 +15,7 @@ import type { Host } from '../../src/wire/use-kehikot.ts'
  * The review page with a change, its diff and points, for screenshots (`review.shots.mjs`): no
  * host, no server, no tracker. The diff is parsed by the real worker, as on the page.
  *
- *   ?theme=light|dark  ?state=review|compose|apart
+ *   ?theme=light|dark  ?state=review|compose|apart|alone (no project: the diff alone, pointed at README.md:13)
  */
 
 const params = new URLSearchParams(location.search)
@@ -199,7 +199,7 @@ const api: Api = {
 const host: Host = {
   where: 'hosted',
   project: 'Thesis',
-  projectPath: '/work/thesis',
+  projectPath: state === 'alone' ? null : '/work/thesis',
   epic: null,
   theme,
   selection: ['gh#46'],
@@ -213,6 +213,9 @@ const host: Host = {
       rows: [{ ref: 'gh#46', tracker: 'github', host: 'github.com', repo: 'o/r', number: 46, kind: 'change', state: 'open', title: change.title, url: URL_, readAt: AT }],
     }),
   pressed: true,
+  ...(state === 'alone'
+    ? { location: { change: 'gh#46', path: 'README.md', line: 13, side: 'new' as const, commit: HEAD, intent: 'show' as const, by: 'kehikot.elsewhere', at: AT } }
+    : {}),
   ...(state === 'compose'
     ? { location: { change: 'gh#46', path: 'src/parse/lines.ts', line: 46, endLine: 47, side: 'new' as const, commit: HEAD, intent: 'comment' as const, by: 'kehikot.elsewhere', at: AT } }
     : {}),

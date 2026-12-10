@@ -24,6 +24,7 @@ export const HELP = {
         'Each point says who wrote it and where it stands: draft, approved, sent or resolved.',
         'Before / after, in the View switch, pairs the pictures posted in the change’s description and comments.',
         'Press a point’s code reference and a file viewer, if one is on the kehikko, opens the file there.',
+        'With no project open it is the change’s diff alone. When another module points at lines of the change, the diff opens there and marks them.',
       ],
     },
     {
