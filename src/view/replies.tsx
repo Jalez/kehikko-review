@@ -10,9 +10,10 @@ import { SMALL, Who } from './comment.tsx'
 import { OutLink } from './out-link.tsx'
 
 /**
- * Replies to the review comments the person received on their own change (`/review-reply` drafts
- * them): what was said, the reply, and what to change. Nothing is posted until the person presses
- * Post, then "Post it" — the words posted are the words shown, or nothing (`/api/reply/send`).
+ * Replies to threads on the tracker: drafted by the person (Draft reply, under a thread in the
+ * diff) or by an agent (`/review-reply`). Each sits under its thread; this list holds only those
+ * whose thread is not drawn. Nothing is posted from here: the person's own replies and an agent's
+ * they approved go out with the review, on Send, after the one confirmation.
  */
 
 const say = (error: unknown): string => (error instanceof Error ? error.message : String(error))
@@ -22,13 +23,13 @@ export function Replies({
   tracker,
   onReword,
   onDrop,
-  onSend,
+  onKeep,
 }: {
   replies: readonly ReplyDraft[]
   tracker: 'GitHub' | 'GitLab'
   onReword(id: string, body: string, todo: string): Promise<void>
   onDrop(id: string): Promise<void>
-  onSend(id: string, body: string): Promise<void>
+  onKeep(id: string): Promise<void>
 }) {
   if (!replies.length) return null
   return (
@@ -40,7 +41,7 @@ export function Replies({
       <ul className="flex min-w-0 flex-col gap-1.5">
         {replies.map((reply) => (
           <li key={reply.id} className="min-w-0">
-            <ReplyCard reply={reply} tracker={tracker} onReword={onReword} onDrop={onDrop} onSend={onSend} />
+            <ReplyCard reply={reply} tracker={tracker} onReword={onReword} onDrop={onDrop} onKeep={onKeep} />
           </li>
         ))}
       </ul>
@@ -48,23 +49,28 @@ export function Replies({
   )
 }
 
-function ReplyCard({
+/** Whether an agent's reply still waits for the person's approval. */
+export const replyWaits = (reply: ReplyDraft): boolean => reply.by === 'agent' && !reply.sent && !reply.editedAt && !reply.kept
+
+export function ReplyCard({
   reply,
   tracker,
+  quoted = true,
   onReword,
   onDrop,
-  onSend,
+  onKeep,
 }: {
   reply: ReplyDraft
   tracker: 'GitHub' | 'GitLab'
+  /** Whether to show what it answers. Under its own thread that is just above it. */
+  quoted?: boolean
   onReword(id: string, body: string, todo: string): Promise<void>
   onDrop(id: string): Promise<void>
-  onSend(id: string, body: string): Promise<void>
+  onKeep(id: string): Promise<void>
 }) {
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(reply.body)
   const [todo, setTodo] = useState(reply.todo)
-  const [confirming, setConfirming] = useState(false)
   const [armed, setArmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -77,17 +83,16 @@ function ReplyCard({
       .finally(() => {
         setBusy(false)
         setArmed(false)
-        setConfirming(false)
       })
   }
   const box = 'w-full min-w-0 resize-y rounded-md border bg-background px-2 py-1 text-[0.75rem] leading-snug outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
   return (
-    <article className={cn('flex min-w-0 flex-col gap-1 rounded-md border bg-card px-2 py-1.5 text-[0.7rem] leading-4', reply.by === 'agent' && !reply.sent && !reply.editedAt && 'border-l-2 border-l-agent')} data-reply={reply.id}>
+    <article className={cn('flex min-w-0 flex-col gap-1 rounded-md border bg-card px-2 py-1.5 text-[0.7rem] leading-4', reply.by === 'agent' && !reply.sent && !reply.editedAt && 'border-l-2 border-l-agent')} data-reply={reply.id} data-waits={replyWaits(reply) ? 'yes' : 'no'}>
       <div className="flex min-w-0 flex-wrap items-center gap-1">
         <Who by={reply.editedAt ? 'person' : reply.by} />
         <Badge variant={reply.sent ? 'secondary' : 'outline'} className="px-1.5 text-[0.65rem]">
-          {reply.sent ? 'posted' : 'draft'}
+          {reply.sent ? 'posted' : replyWaits(reply) ? 'draft' : 'goes with your review'}
         </Badge>
         <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={reply.where}>
           {reply.where}
@@ -96,9 +101,11 @@ function ReplyCard({
           <OutLink href={reply.sent.url}>on the tracker</OutLink>
         ) : null}
       </div>
-      <blockquote className="border-l-2 pl-2 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
-        <span className="font-semibold">{reply.from || 'somebody'}:</span> {reply.said}
-      </blockquote>
+      {quoted ? (
+        <blockquote className="border-l-2 pl-2 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+          <span className="font-semibold">{reply.from || 'somebody'}:</span> {reply.said}
+        </blockquote>
+      ) : null}
       {editing ? (
         <>
           <label className="text-muted-foreground" htmlFor={`reply-${reply.id}`}>
@@ -121,21 +128,7 @@ function ReplyCard({
           {error}
         </p>
       ) : null}
-      {reply.sent ? null : confirming ? (
-        <div className="flex flex-col gap-1 rounded-md border border-ring bg-background p-2" data-testid="reply-confirm">
-          <p>
-            Nothing has been posted yet. This reply goes to {reply.where} on {tracker}, under your own login, exactly as shown above.
-          </p>
-          <div className="flex flex-wrap items-center justify-end gap-1">
-            <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => setConfirming(false)} disabled={busy}>
-              Not yet
-            </Button>
-            <Button type="button" size="sm" className={SMALL} disabled={busy} onClick={() => act(() => onSend(reply.id, reply.body))}>
-              {busy ? 'Posting…' : 'Post it'}
-            </Button>
-          </div>
-        </div>
-      ) : (
+      {reply.sent ? null : (
         <div className="flex flex-wrap items-center justify-end gap-1">
           {editing ? (
             <>
@@ -171,9 +164,11 @@ function ReplyCard({
               >
                 {armed ? 'Remove it?' : 'Remove'}
               </Button>
-              <Button type="button" variant="outline" size="sm" className={SMALL} onClick={() => setConfirming(true)}>
-                Post reply…
-              </Button>
+              {replyWaits(reply) ? (
+                <Button type="button" variant="outline" size="sm" className={SMALL} disabled={busy} onClick={() => act(() => onKeep(reply.id))}>
+                  Approve
+                </Button>
+              ) : null}
             </>
           )}
         </div>

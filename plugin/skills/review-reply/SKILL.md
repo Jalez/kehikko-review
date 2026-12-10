@@ -1,6 +1,6 @@
 ---
 name: review-reply
-description: For a pull or merge request you authored, draft a reply to each review thread you received, and what to change in the code for it, into Kehikot's Review module. Nothing is posted; you read, edit and post each reply yourself from Review. Only a person runs it, by typing /review-reply.
+description: For a pull or merge request you authored, draft a reply to each review thread you received, and what to change in the code for it, into Kehikot's Review module. Nothing is posted; you read each reply under its thread in Review, approve or edit it, and it goes out with your review when you press Send. Only a person runs it, by typing /review-reply.
 argument-hint: "[<pull or merge request URL, or owner/repo#12>]"
 disable-model-invocation: true
 allowed-tools: mcp__review__read_focus, mcp__review__read_change, mcp__review__read_diff, mcp__review__read_review, mcp__review__read_threads, mcp__review__draft_reply

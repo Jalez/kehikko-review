@@ -5,14 +5,16 @@ import { cn } from '@/lib/utils'
 import type { PatchHandle } from '@/diff/patch'
 import type { Confirmed } from '@/wire/api'
 
-import { personMaySend, proposalBody } from '../../review/draft.ts'
+import { personMaySend, proposalBody, replyMaySend } from '../../review/draft.ts'
 import type { Report } from '../../review/send.ts'
-import { MAX_SUMMARY, short, type Comment, type Draft, type Proof, type Proposal, type Verdict } from '../../review/shape.ts'
+import { MAX_SUMMARY, short, type Comment, type Draft, type Proof, type Proposal, type ReplyDraft, type Verdict } from '../../review/shape.ts'
 
 import { PointCard, SMALL } from './comment.tsx'
 import { EvidenceList, type EvidenceAccess } from './evidence.tsx'
 import { useHolding } from './holding.ts'
 import { Replies } from './replies.tsx'
+import { ThreadCard, type ThreadActions } from './thread.tsx'
+import type { Thread } from '../../forge/threads.ts'
 import { ReviewDiff } from './review-diff.tsx'
 import { codeLabel, type Place } from './where.ts'
 
@@ -26,7 +28,8 @@ import { codeLabel, type Place } from './where.ts'
  *    sent one with Mark resolved. A line number pressed (shift-pressed for a range) opens a new
  *    point there. Points not on a line of this diff are folded after it, each with the reason.
  * 3. **Evidence**: screenshots, run logs and test output kept beside the review.
- * 4. **Replies**, on a change the person authored.
+ * 4. **Replies** whose thread is not drawn. Every other reply sits under its thread, and all go
+ *    out with the review, on Send.
  *
  * The file behind it is `.kehikot/review/<key>.md`; this page is how a person reads and changes it.
  *
@@ -63,7 +66,10 @@ export interface DocumentActions {
   onTake?(which: 'summary' | 'verdict', run: string): Promise<void>
   onReplyReword(id: string, body: string, todo: string): Promise<void>
   onReplyDrop(id: string): Promise<void>
-  onReplySend(id: string, body: string): Promise<void>
+  /** The person approves an agent's reply as it is. */
+  onReplyKeep(id: string): Promise<void>
+  /** The person drafts a reply to a thread on the tracker. */
+  onDraftReply(thread: string, body: string): Promise<void>
 }
 
 export function ReviewDocument({
@@ -76,6 +82,7 @@ export function ReviewDocument({
   access,
   diff,
   onDiffAgain,
+  threads = null,
   asked,
   onAsked,
   actions,
@@ -93,6 +100,8 @@ export function ReviewDocument({
   /** The diff of the whole change at `head`. */
   diff: DiffState
   onDiffAgain(): void
+  /** The threads the change has on the tracker, once read; null while they are not. */
+  threads?: readonly Thread[] | null
   /** A place somebody asked for a comment at (`context.location`, intent `comment`). */
   asked: Place | null
   /** The new point at `asked` was saved or cancelled. */
@@ -152,8 +161,10 @@ export function ReviewDocument({
     /* The summary is saved first, so that the review the server compares the confirmation against is the one on screen. */
     saveSummary()
       .then(() => {
-        if (!draft.verdict) return setError('Choose a verdict first: Comment, Approve or Request changes.')
-        setConfirming({ ids: sendable.map((c) => c.id), verdict: draft.verdict, summary })
+        const replies = draft.replies.filter(replyMaySend).map((r) => ({ id: r.id, body: r.body }))
+        const review = sendable.length > 0 || summary.trim() !== '' || (draft.verdict !== null && draft.verdict !== 'comment')
+        if (!draft.verdict && (review || !replies.length)) return setError('Choose a verdict first: Comment, Approve or Request changes.')
+        setConfirming({ ids: sendable.map((c) => c.id), verdict: draft.verdict, summary, replies })
         actions.onConfirming()
       })
       .catch((e: unknown) => setError(say(e)))
@@ -177,7 +188,9 @@ export function ReviewDocument({
   }
 
   const byAgent = confirming ? sendable.filter((c) => confirming.ids.includes(c.id) && c.by === 'agent').length : 0
-  const nothing = !sendable.length && !summary.trim() && (!draft.verdict || draft.verdict === 'comment')
+  const repliesReady = draft.replies.filter(replyMaySend)
+  const repliesWaiting = draft.replies.filter((r) => !r.sent && !replyMaySend(r)).length
+  const nothing = !sendable.length && !repliesReady.length && !summary.trim() && (!draft.verdict || draft.verdict === 'comment')
 
   /*
    * One point's card, drawn by the file it sits in. The same function for the life of the review
@@ -203,6 +216,19 @@ export function ReviewDocument({
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps -- read through `now` at the press
   }, [])
+
+  /* A thread somebody else started on the tracker, and the replies to it. Stable, as `renderCard` is. */
+  const threadActions: ThreadActions = {
+    onDraftReply: (thread, body) => now.current.actions.onDraftReply(thread, body),
+    onReword: (id, body, todo) => now.current.actions.onReplyReword(id, body, todo),
+    onDrop: (id) => now.current.actions.onReplyDrop(id),
+    onKeep: (id) => now.current.actions.onReplyKeep(id),
+  }
+  const acts = useRef(threadActions).current
+  const renderThread = useCallback(
+    (thread: Thread, replies: ReplyDraft[], why: string | null): ReactNode => <ThreadCard thread={thread} replies={replies} tracker={tracker} why={why} actions={acts} />,
+    [tracker, acts],
+  )
 
   return (
     <article className="flex min-w-0 flex-col gap-3 text-[0.7rem] leading-4" aria-label="The review">
@@ -297,13 +323,27 @@ export function ReviewDocument({
                   {notKept} agent {notKept === 1 ? 'point you have not approved stays' : 'points you have not approved stay'} here as {notKept === 1 ? 'a draft' : 'drafts'}, unsent.
                 </li>
               ) : null}
+              {confirming.replies.length ? (
+                <li>
+                  {confirming.replies.length} {confirming.replies.length === 1 ? 'reply' : 'replies'} to {confirming.replies.length === 1 ? 'its thread' : 'their threads'}, posted after the review.
+                </li>
+              ) : null}
+              {repliesWaiting ? (
+                <li>
+                  {repliesWaiting} agent {repliesWaiting === 1 ? 'reply you have not approved stays' : 'replies you have not approved stay'} here, unsent.
+                </li>
+              ) : null}
               <li>{confirming.summary.trim() ? `A summary of ${confirming.summary.trim().length} characters.` : 'No summary.'}</li>
-              <li>
-                Verdict: <strong>{VERDICT_WORD[confirming.verdict]}</strong>
-                {tracker === 'GitLab' && confirming.verdict === 'request-changes'
-                  ? ' — said in words at the top of the summary; GitLab is not asked to set a reviewer state.'
-                  : '.'}
-              </li>
+              {confirming.verdict ? (
+                <li>
+                  Verdict: <strong>{VERDICT_WORD[confirming.verdict]}</strong>
+                  {tracker === 'GitLab' && confirming.verdict === 'request-changes'
+                    ? ' — said in words at the top of the summary; GitLab is not asked to set a reviewer state.'
+                    : '.'}
+                </li>
+              ) : (
+                <li>No review: only the replies are posted.</li>
+              )}
             </ul>
             <p className="text-muted-foreground">
               A point the tracker will not attach to its line is not dropped: it is written into the summary, with its file, line and quoted source.
@@ -361,6 +401,9 @@ export function ReviewDocument({
           onAsked={onAsked}
           onAdd={actions.onAddPoint}
           renderCard={renderCard}
+          threads={threads ?? undefined}
+          replies={draft.replies}
+          renderThread={renderThread}
         />
       ) : (
         <section className="flex min-w-0 flex-col gap-1.5" aria-label="Points">
@@ -412,7 +455,14 @@ export function ReviewDocument({
       ) : null}
 
       {/* ---- 4. replies ---- */}
-      <Replies replies={draft.replies} tracker={tracker} onReword={actions.onReplyReword} onDrop={actions.onReplyDrop} onSend={actions.onReplySend} />
+      {/* Replies whose thread is not drawn: the threads are not read (yet), or the thread is gone. */}
+      <Replies
+        replies={diff.at === 'ok' && threads ? draft.replies.filter((r) => !threads.some((t) => t.id === r.thread)) : draft.replies}
+        tracker={tracker}
+        onReword={actions.onReplyReword}
+        onDrop={actions.onReplyDrop}
+        onKeep={actions.onReplyKeep}
+      />
 
     </article>
   )

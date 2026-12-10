@@ -15,6 +15,7 @@ import { ID } from '../../id.ts'
 import { short, type Comment, type Draft } from '../../review/shape.ts'
 
 import { ReviewDocument, type DiffState } from './document.tsx'
+import type { Thread } from '../../forge/threads.ts'
 import { HoldingContext, drafts, type Holding } from './holding.ts'
 import { ShotsView } from './shots.tsx'
 import { askOf, commentAsked, locationOf, placeOf, type Place } from './where.ts'
@@ -267,6 +268,26 @@ export function ChangeReview({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is everything it says
   }, [focusKey])
 
+  /* ---- the threads on the tracker: once per head, and again after a send. Never on a clock. ---- */
+  const [threads, setThreads] = useState<Thread[] | null>(null)
+  const [threadsAgain, setThreadsAgain] = useState(0)
+  const [threadsSaid, setThreadsSaid] = useState<string | null>(null)
+  useEffect(() => {
+    if (!head || !projectPath) return
+    let live = true
+    api
+      .threads(projectPath, url)
+      .then((value) => {
+        if (!live) return
+        setThreads(value)
+        setThreadsSaid(null)
+      })
+      .catch((e: unknown) => live && setThreadsSaid(`The tracker’s threads could not be read, so other people’s comments are not shown: ${say(e)}`))
+    return () => {
+      live = false
+    }
+  }, [api, url, head, projectPath, threadsAgain])
+
   const [login, setLogin] = useState<string | null>(null)
   const access = useMemo(
     () => (projectPath ? { src: (id: string) => api.evidenceUrl(projectPath, url, id), text: (id: string) => api.evidenceText(projectPath, url, id) } : null),
@@ -383,6 +404,8 @@ export function ChangeReview({
             ? <Failure error={draft.error} onAgain={reread} />
             : null}
 
+        {threadsSaid && showing === DOCUMENT ? note(threadsSaid) : null}
+
         {change.at === 'ok' && showing === SHOTS ? <ShotsView api={api} url={url} /> : null}
 
         {showing === DOCUMENT && projectPath && draft.at === 'ok' && change.at === 'ok' ? (
@@ -395,6 +418,7 @@ export function ChangeReview({
             login={login}
             access={access!}
             diff={patch}
+            threads={threads}
             onDiffAgain={() => setDiffAgain((n) => n + 1)}
             asked={asked}
             onAsked={onAsked}
@@ -437,13 +461,16 @@ export function ChangeReview({
                   return made.report
                 } finally {
                   writes.current += 1
-                  /* Whatever happened — including a refusal — the review on disk is the truth about what was posted. Read it. */
+                  /* Whatever happened — including a refusal — the review on disk is the truth about what was posted. Read it,
+                     and the threads, which now hold what was posted. */
                   reread()
+                  setThreadsAgain((n) => n + 1)
                 }
               },
               onReplyReword: (id, body, todo) => write(() => api.rewordReply(projectPath, url, id, body, todo)),
               onReplyDrop: (id) => write(() => api.dropReply(projectPath, url, id)),
-              onReplySend: (id, body) => write(() => api.sendReply(projectPath, url, id, body)),
+              onReplyKeep: (id) => write(() => api.keepReply(projectPath, url, id)),
+              onDraftReply: (thread, body) => write(() => api.draftReply(projectPath, url, thread, body)),
             }}
           />
         ) : null}

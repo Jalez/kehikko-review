@@ -42,6 +42,7 @@ try {
         await page.goto(`${origin}/dev/visual/review.html?state=${state}&theme=${theme}`)
         /* The diff parsed by the worker, and every open file's lines drawn. */
         await page.locator('[data-comment="c-000000000001"]').waitFor({ state: 'visible', timeout: 30_000 })
+        await page.locator('[data-thread="gh-comment:7"]').waitFor({ state: 'visible', timeout: 10_000 })
         if (state === 'compose') await page.locator('[data-testid="new-point"] textarea').waitFor({ state: 'visible', timeout: 10_000 })
         if (state === 'apart') {
           await page.locator('[data-testid="apart"] summary').click()
@@ -50,13 +51,13 @@ try {
         await page.waitForTimeout(250)
         const fit = await page.evaluate((w) => {
           const main = document.querySelector('main')
-          const cards = [...document.querySelectorAll('[data-comment]')].filter((c) => c.getBoundingClientRect().height > 0)
+          const cards = [...document.querySelectorAll('[data-comment], [data-thread]')].filter((c) => c.getBoundingClientRect().height > 0)
           const outside = cards.filter((c) => {
             const box = c.getBoundingClientRect()
             return box.left < -0.5 || box.right > w + 0.5
           }).map((c) => c.getAttribute('data-comment'))
           /* Each inline point is right under its line: the row before its inset. */
-          const misplaced = [...document.querySelectorAll('.diff-inset [data-comment]')].filter((c) => {
+          const misplaced = [...document.querySelectorAll('.diff-inset [data-comment], .diff-inset [data-thread]')].filter((c) => {
             const row = c.closest('.diff-inset')?.previousElementSibling
             return !row || !row.classList.contains('diff-row')
           }).map((c) => c.getAttribute('data-comment'))

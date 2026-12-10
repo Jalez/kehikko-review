@@ -17,6 +17,7 @@ import {
   dropReply,
   dropRunComments,
   keepComment,
+  keepReply,
   logSend,
   markSent,
   mayMarkSent,
@@ -26,6 +27,7 @@ import {
   proposeReview,
   reconcile,
   replaceable,
+  replyMaySend,
   resolveComment,
   rewordComment,
   rewordReply,
@@ -63,6 +65,7 @@ import {
   type By,
   type Draft,
   type Meta,
+  type ReplyDraft,
   type Side,
   type Verdict,
   type View,
@@ -417,11 +420,63 @@ async function send(deps: Deps, projectPath: string | null, target: Target, body
     const sendable = new Set(draft.comments.filter(personMaySend).map((c) => c.id))
     const strangers = ids.filter((id) => !sendable.has(id))
     const CHANGED = 'The review changed after you looked at it, so nothing was sent. Read what it says now and confirm again.'
+    /*
+     * The replies confirmed with it, each with the words that were shown. Only the person's own and
+     * an agent's they approved or edited; any other, or words that changed since, refuse the whole
+     * send. Absent from an older page: no replies.
+     */
+    const asked = body.replies === undefined ? [] : Array.isArray(body.replies) && body.replies.length <= 200 ? body.replies : null
+    if (!asked) return bad('A send names the replies that were confirmed, with their words.')
+    const replies: ReplyDraft[] = []
+    for (const one of asked) {
+      const said = one && typeof one === 'object' ? (one as Record<string, unknown>) : {}
+      const reply = draft.replies.find((r) => r.id === said.id)
+      if (!reply || !replyMaySend(reply) || reply.body !== said.body || replies.includes(reply)) return bad(CHANGED, 409)
+      replies.push(reply)
+    }
     if (strangers.length || body.verdict !== draft.verdict || body.summary !== draft.summary) return bad(CHANGED, 409)
+
+    /* Replies alone, with no point, no summary and no verdict that says anything: no review is posted. */
+    const review = ids.length > 0 || draft.summary.trim() !== '' || (draft.verdict !== null && draft.verdict !== 'comment')
+    if (!review && replies.length) return postReplies(deps, projectPath, target, draft, replies, null)
     if (!draft.verdict) return bad('Choose a verdict first: comment, approve or request changes.')
 
-    return deliver(deps, projectPath, target, draft, { ids, verdict: draft.verdict, summary: draft.summary, by: { kind: 'person' } })
+    const sent = await deliver(deps, projectPath, target, draft, { ids, verdict: draft.verdict, summary: draft.summary, by: { kind: 'person' } })
+    if (!replies.length || sent.status !== 200) return sent
+    const made = sent.body as { draft: Draft; report: Report }
+    /* A review that stopped part-way is not followed by replies that would read as if it had gone. */
+    if (!made.report.complete) {
+      return ok({ ...made, report: { ...made.report, notes: [...made.report.notes, `The ${replies.length === 1 ? 'reply was' : `${replies.length} replies were`} not posted, because the review did not finish.`] } })
+    }
+    return postReplies(deps, projectPath, target, made.draft, replies, made.report)
   })
+}
+
+/**
+ * Post the confirmed replies, one to each thread, in order, after the review. Each is stamped sent
+ * the moment the forge took it, so a send that stops part-way leaves the review true about which
+ * went. The first failure stops it, in the tracker's words.
+ */
+async function postReplies(deps: Deps, projectPath: string | null, target: Target, draft: Draft, replies: readonly ReplyDraft[], report: Report | null): Promise<Reply> {
+  const posted: string[] = []
+  let error: string | null = null
+  let now = draft
+  for (const reply of replies) {
+    const got = await postReply(deps.run, target, draft.change.url, reply.thread, reply.body)
+    if (!got.ok) {
+      error = got.error
+      break
+    }
+    posted.push(reply.id)
+    const after = changeDraft(projectPath, target, (was) => ({ ok: true, draft: stampReply(was, reply.id, { at: deps.now(), ...got.value }) }))
+    if (after.ok) now = after.value
+  }
+  const said = [
+    ...(posted.length ? [`${posted.length} ${posted.length === 1 ? 'reply was' : 'replies were'} posted to ${posted.length === 1 ? 'its thread' : 'their threads'}.`] : []),
+    ...(error ? [`Posting the replies stopped: ${error} ${replies.length - posted.length} ${replies.length - posted.length === 1 ? 'reply is' : 'replies are'} still a draft.`] : []),
+  ]
+  const base: Report = report ?? { posted: [], folded: [], unsent: [], summarySent: false, verdictSent: false, complete: true, error: null, notes: [] }
+  return ok({ draft: now, report: { ...base, complete: base.complete && error === null, error: base.error ?? error, notes: [...base.notes, ...said] } })
 }
 
 /**
@@ -1012,7 +1067,7 @@ async function callAt(deps: Deps, name: string, args: Record<string, unknown>, p
       at: deps.now(),
     }
     need(changeDraft(projectPath, target, (was) => addReply(was, reply)))
-    return `Drafted reply ${reply.id} to ${found.where} (${thread}). It is not posted: the person reads it on the page, edits it if they like, and posts it themselves.`
+    return `Drafted reply ${reply.id} to ${found.where} (${thread}). It is not posted: the person reads it under its thread on the page, approves or edits it, and it goes out with their review when they press Send.`
   }
 
   throw new Error(`no tool "${name.slice(0, 60)}" here`)
@@ -1138,6 +1193,18 @@ export async function answer(
 
     if (path === '/api/login') return ok({ login: await login(deps.run, target) })
 
+    /* The threads the change has on the tracker, for the page to draw under their lines. Read once
+       per head, never on a clock. A draft point already on one is marked sent (`settle`, #735). */
+    if (path === '/api/threads') {
+      const asked = query.get('projectPath')
+      const at = asked?.trim() ? await resolveDoorProject(asked) : null
+      if (at && !at.ok) return bad(at.why)
+      const found = await readThreads(deps.run, target)
+      if (!found.ok) return bad(found.error, 502)
+      const settled = settle(deps, at ? at.path : asked, target, found.value)
+      return ok({ threads: found.value, settled })
+    }
+
     /* One piece of evidence's file, for the page to show: read from the review's own folder, by the
        name the review gives it, and sent as what it is — a picture or plain text, never a page. */
     if (path === '/api/evidence') {
@@ -1240,6 +1307,34 @@ export async function answer(
   }
 
   if (path === '/api/reply/drop') return wrote(changeDraft(projectPath, target, (draft) => dropReply(draft, body.id)))
+
+  /* The person approves an agent's reply as it is: it goes out with the review. */
+  if (path === '/api/reply/keep') return wrote(changeDraft(projectPath, target, (draft) => keepReply(draft, body.id, deps.now())))
+
+  /* The person drafts a reply to a thread on the tracker. It is posted with the review, on Send. */
+  if (path === '/api/reply') {
+    const thread = typeof body.thread === 'string' && THREAD.test(body.thread) ? body.thread : null
+    if (!thread) return bad('A reply names the thread it answers.')
+    const words = bodyOf(body.body)
+    if (!words.ok) return bad(words.error)
+    const all = await readThreads(deps.run, target)
+    if (!all.ok) return bad(all.error, 502)
+    const found = all.value.find((one) => one.id === thread)
+    if (!found) return bad('That thread is not on the tracker any more.', 409)
+    const last = found.notes[found.notes.length - 1]
+    const reply: ReplyDraft = {
+      id: idWith(deps, 'r'),
+      thread,
+      where: found.where.slice(0, 1020),
+      from: (last?.author || 'somebody').slice(0, 100),
+      said: (last?.body ?? '').slice(0, MAX_SAID),
+      body: words.body,
+      todo: '',
+      by: 'person',
+      at: deps.now(),
+    }
+    return wrote(changeDraft(projectPath, target, (draft) => addReply(draft, reply)))
+  }
 
   if (path === '/api/reply/send') return sendReply(deps, projectPath, target, body)
 
