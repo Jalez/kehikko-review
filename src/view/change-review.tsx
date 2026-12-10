@@ -14,7 +14,7 @@ import type { Api, ChangeRead } from '@/wire/api'
 import { ID } from '../../id.ts'
 import { short, type Comment, type Draft } from '../../review/shape.ts'
 
-import { ReviewDocument } from './document.tsx'
+import { ReviewDocument, type DiffState } from './document.tsx'
 import { HoldingContext, drafts, type Holding } from './holding.ts'
 import { ShotsView } from './shots.tsx'
 import { askOf, commentAsked, locationOf, placeOf, type Place } from './where.ts'
@@ -23,18 +23,21 @@ import { useKeeps } from '../wire/keeps.ts'
 import { OutLink } from './out-link.tsx'
 
 /**
- * One change, being reviewed: its header, and the review of it as a document.
+ * One change, being reviewed: its header, and the review of it — verdict, summary and Send at the
+ * top, then the change's diff with every point under its line.
  *
- * Review draws no diff. A point's code reference is a place in the change's code; pressing it says
- * so to the kehikko (`location.set`, intent `show`), and a file viewer opens the file there while a diff viewer
- * shows the old and the new at that spot. The other way round, somebody asking for a comment at a
- * place (`context.location`, intent `comment`) opens "New point at path:line" here. The server still
- * checks every point against the change's real diff when it is written.
+ * A point's code reference is also a place in the change's code; pressing it says so to the kehikko
+ * (`location.set`, intent `show`), so a file viewer opens the file there. The other way round,
+ * somebody asking for a comment at a place (`context.location`, intent `comment`) opens "New point
+ * at path:line" here, under that line. The server checks every point against the change's real
+ * diff when it is written.
  *
- * ## Two things are loaded, and they are deliberately separate
+ * ## Three things are loaded, and they are deliberately separate
  *
  * - The CHANGE (what it is, its head, its commits) — from the tracker, through this app's server.
  *   Asked when the page opens on a change and again when the host's reading says the head moved.
+ * - The DIFF of the whole change at that head — fetched once per head, parsed off the page's thread,
+ *   a file's lines handed over when that file is opened (`diff/patch.ts`).
  * - The REVIEW — from a file in the project. Re-read whenever this app's server says it changed
  *   (`api.draftChanges`: an agent's MCP write, a run's send, a hand edit), and when the window
  *   regains focus, so a point an agent adds appears without anybody reloading. Never on a clock.
@@ -150,6 +153,22 @@ export function ChangeReview({
   const head = change.at === 'ok' ? change.value.head : null
   const commits = change.at === 'ok' ? change.value.commits : []
 
+  /* ---- the diff of the whole change at that head: once per head ---- */
+  const [patch, setPatch] = useState<DiffState>({ at: 'loading' })
+  const [diffAgain, setDiffAgain] = useState(0)
+  useEffect(() => {
+    if (!head) return
+    let live = true
+    setPatch((was) => (was.at === 'ok' && was.value.key === `${url}|${head}` ? was : { at: 'loading' }))
+    api
+      .patch(url, head)
+      .then((value) => live && setPatch({ at: 'ok', value }))
+      .catch((e: unknown) => live && setPatch({ at: 'error', error: say(e) }))
+    return () => {
+      live = false
+    }
+  }, [api, url, head, diffAgain])
+
   /* ---- which view ---- */
   /* Kept for this container (this module on this kehikko) and back after a restart: a way of looking,
      not the change looked at. Without a host it is this page's alone. */
@@ -249,6 +268,11 @@ export function ChangeReview({
   }, [focusKey])
 
   const [login, setLogin] = useState<string | null>(null)
+  const access = useMemo(
+    () => (projectPath ? { src: (id: string) => api.evidenceUrl(projectPath, url, id), text: (id: string) => api.evidenceText(projectPath, url, id) } : null),
+    [api, projectPath, url],
+  )
+  const onAsked = useCallback(() => setAsked(null), [])
 
   const all = draft.at === 'ok' ? draft.value.comments : []
   const waiting = all.filter((c) => !c.sent).length
@@ -369,9 +393,11 @@ export function ChangeReview({
             tracker={tracker}
             refName={change.value.ref}
             login={login}
-            access={{ src: (id) => api.evidenceUrl(projectPath, url, id), text: (id) => api.evidenceText(projectPath, url, id) }}
+            access={access!}
+            diff={patch}
+            onDiffAgain={() => setDiffAgain((n) => n + 1)}
             asked={asked}
-            onAsked={() => setAsked(null)}
+            onAsked={onAsked}
             actions={{
               onLocate,
               onAddPoint: (place, body) =>

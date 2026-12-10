@@ -1,6 +1,6 @@
 {
   "name": "kehikko-review",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "description": "Review, a module a kehikko host frames. An app: its own store, its own page, its own port.",
@@ -36,6 +36,7 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
     "@vitejs/plugin-react": "^5.1.1",
+    "playwright-core": "1.57.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.7.0",
     "vite": "^7.2.4"

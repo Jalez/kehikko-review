@@ -84,9 +84,20 @@ describe('reading through the page’s API', () => {
     expect((reply?.body as { commits: { sha: string }[] }).commits.map((c) => c.sha)).toEqual([FIRST, HEAD])
   })
 
-  test('the page reads no diff of its own any more: Source and Diff show the lines', async () => {
+  test('the diff of the whole change at a head, run once per head and then from the cache', async () => {
     const { get, runner } = world()
-    expect((await get('/api/diff', { url: GH_URL, view: 'all', sha: HEAD }))?.status).toBe(404)
+    const reply = await get('/api/diff', { url: GH_URL, head: HEAD })
+    expect(reply?.status).toBe(200)
+    expect(reply?.body).toMatchObject({ ok: true, head: HEAD, truncated: false })
+    expect((reply?.body as { text: string }).text).toContain('diff --git a/src/one.ts b/src/one.ts')
+    const runs = runner.calls.length
+    await get('/api/diff', { url: GH_URL, head: HEAD })
+    expect(runner.calls).toHaveLength(runs)
+  })
+
+  test('a diff without a head that is a commit id is refused before anything is run', async () => {
+    const { get, runner } = world()
+    for (const head of ['', 'HEAD', 'main; echo x', '--output=x']) expect((await get('/api/diff', { url: GH_URL, head }))?.status).toBe(400)
     expect(runner.calls).toHaveLength(0)
   })
 

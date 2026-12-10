@@ -1,6 +1,8 @@
 import type { SharedLocation } from 'kehikot-module-protocol'
 import { answered, ask, subscribe } from 'kehikot-module-protocol/client'
 
+import { pageParser, patchCache, type PatchHandle } from '../diff/patch.ts'
+
 import type { Target } from '../../forge/locate.ts'
 import type { Commit, Described } from '../../forge/read.ts'
 import type { Report } from '../../review/send.ts'
@@ -50,6 +52,11 @@ export interface Confirmed {
 
 export interface Api {
   change(url: string): Promise<ChangeRead>
+  /**
+   * The diff of the whole change at a head, parsed once and held (`diff/patch.ts`): the same
+   * handle for the same change and head however often it is asked.
+   */
+  patch(url: string, head: string): Promise<PatchHandle>
   draft(projectPath: string, url: string): Promise<Draft>
   /**
    * Hear when the review changed: once as the stream opens (and again each time it reopens, after a
@@ -100,8 +107,18 @@ const get = async (path: string, query: Record<string, string>): Promise<Body> =
 
 const post = async (path: string, body: Record<string, unknown>): Promise<Body> => answered(await ask<Body>(`./api/${path}`, { body })) ?? {}
 
+/* Made on first use: a page that never shows a diff starts no worker. */
+let patches: ReturnType<typeof patchCache> | null = null
+
 export const api: Api = {
   change: async (url) => (await get('change', { url })) as unknown as ChangeRead,
+  patch: (url, head) => {
+    patches ??= patchCache(pageParser())
+    return patches(`${url}|${head}`, async () => {
+      const body = await get('diff', { url, head })
+      return { text: typeof body.text === 'string' ? body.text : '', truncated: body.truncated === true }
+    })
+  },
   draft: async (projectPath, url) => (await get('draft', { projectPath, url })).draft as Draft,
   draftChanges: (projectPath, url, onChange) => subscribe('./api/draft/events', () => onChange(), { query: { projectPath, url }, probe: true }),
   login: async (url) => ((await get('login', { url })).login as string | null) ?? null,

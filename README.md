@@ -22,23 +22,38 @@ selects a pull request or merge request; this shows **the review of it**, read
 top to bottom:
 
 1. **Verdict and summary**, with a review run's proposal beside them and its
-   "To get this approved:".
-2. **Points**, each a card: its code reference (`src/app.ts:40-42@f982d895`),
-   who wrote it and where it stands (draft, kept, sent, resolved), the quoted
-   code, its words, severity, evidence, the challenge and the ruling, the
-   screenshots and logs attached to it, and Edit, Keep and Remove.
-3. **Evidence**: screenshots, run logs and test output kept beside the review.
-4. **Replies**, on a change you authored: one per thread you received.
-5. **Send**, in two presses.
+   "To get this approved:", then **Send review**, in two presses.
+2. **The diff** of the whole change at its head, every file listed, with each
+   point as a card **right under the line it is on** (the last line of a range,
+   whose lines are marked), as a tracker shows it: who wrote it and where it
+   stands (draft, approved, sent, resolved), its words, severity, evidence, the
+   challenge and the ruling, the screenshots and logs attached to it. An agent's
+   point has **Approve**, Edit and Remove; your own Edit and Remove; a sent one
+   Mark resolved.
+3. **Points not on a line of this diff**, folded after it, each with the reason:
+   written against an older head whose lines have changed since, or on one
+   commit's own diff. Nothing is dropped.
+4. **Evidence**: screenshots, run logs and test output kept beside the review.
+5. **Replies**, on a change you authored: one per thread you received.
 
-Review draws no diff. A file viewer on the canvas shows the file at the change's
-head, and a diff viewer shows the old and the new — at the place a point names
-(see "Pointing at the code"). The server still checks every point against the change's real diff
-when it is written.
+**Writing a point**: press a line number in the diff (the old column for a
+removed line), shift-press a second for a range, and write it in the box that
+opens under the line. The server checks every point against the change's real
+diff when it is written.
+
+**What it costs to draw.** Nothing polls. The diff is fetched once per head
+(the server caches it by change and head) and parsed once, in a worker off the
+page's thread (`src/diff/worker.ts`; in the page's own thread where a worker
+cannot start). The page is handed every file's header at once and a file's
+lines only when that file is opened. Files open from the top within a budget,
+every file with points on it included; the rest are listed closed with their
+counts. A file's points come to it as one object that stays the same while they
+do not change, and a file is drawn only when its own points or lines change, so
+a new point redraws its own file and no other.
 
 A person writes points on the page. An agent can write them too, over MCP, and
 Review provides the skills that make it write them well (see "The review
-skills"). **Only the person sends**, only what they kept, and only after reading
+skills"). **Only the person sends**, only what they approved, and only after reading
 exactly what will be posted — except a review run another module sends for a
 two-way change that touches nothing people see, through a route of its own (see
 "The review.drafts service").
@@ -103,9 +118,16 @@ Three consequences worth knowing:
 - A whole-change comment aimed at a head the change has already moved past is
   refused when it is written, not re-aimed.
 
-On the page a point is written at a place: the one somebody asked for a comment
-at in a file or diff viewer ("New point at src/app.ts:42"), or a file and lines typed
-after **New point…**. Either way it is a line of the whole change at its head.
+On the page a point is written at a place: a line number pressed in the diff
+(shift-pressed for a range), or the place somebody asked for a comment at in
+another module that shows code ("New point at src/app.ts:42"), which opens the
+same box under that line. Either way it is a line of the whole change at its
+head.
+
+A point is shown under its line when it was written on that diff, or written
+against an older head and its lines still say exactly what it quoted (checked
+by the parser, off the page's thread). Otherwise it is listed apart, folded,
+with the reason.
 
 ## The review file
 
@@ -276,14 +298,14 @@ and each is offered wherever Review is installed.
 ## What sending does
 
 **Send review…** first shows what will be posted — how many points (and how
-many of them an agent drafted and you kept), how many agent points you have not
-kept and that stay behind, to which change on which tracker, under which login,
+many of them an agent drafted and you approved), how many agent points you have not
+approved and that stay behind, to which change on which tracker, under which login,
 with which verdict — and posts on a second press. The request carries the
 point ids, verdict and summary that were shown, and the server sends exactly
 those or nothing: if the review changed in between, it refuses.
 
 **Only what the person decided is sent**: their own points, and an agent's that
-they kept (pressed **Keep**, or edited its words). The server refuses any other
+they approved (pressed **Approve**, or edited its words; the file says `kept`). The server refuses any other
 id. A kept point is the person's from then on: no agent may reword or drop it,
 and a re-run does not replace it.
 
@@ -509,7 +531,7 @@ when one does not load, the view says so.
 
 ## Limits
 
-- It does not show other people's review comments on the page; on a change you
+- It does not show other people's review comments in the diff yet; on a change you
   authored, `read_threads` reads them for `/review-reply`, and replies are posted
   one at a time. GitHub's REST answer does not say whether a thread is resolved.
 - The first 100 commits of a change, and the first 100 review comments,
@@ -579,6 +601,10 @@ focus.ts            what the page has open and where somebody points, for read_f
 skills.ts           the skills, served with the origin filled in (plugin/skills/*/SKILL.md)
 doors.ts            /api for the page, /mcp for agents, the skills' text
 src/live/           what the selected refs are, from the host's tracker reading
-src/diff/           the unified-diff parser the server checks points with
-src/view/           the review document, its points, evidence and replies
+src/diff/parse.ts   the unified-diff parser the server checks points with, and the page draws with
+src/diff/held.ts    a parsed patch held: its index, a file's lines, whether old points still match
+src/diff/worker.ts  the same, off the page's thread
+src/diff/patch.ts   the page's handle on a patch: once per head, a file at a time
+src/view/placed.ts  which points sit on a line of the diff, and which are listed apart (pure)
+src/view/           the review document, the diff with its points, evidence and replies
 ```

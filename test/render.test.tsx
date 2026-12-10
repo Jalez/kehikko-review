@@ -14,7 +14,9 @@ import { api as realApi, type Api, type ChangeRead, type CommentInput, type Conf
 import type { CodeLocation, HeaderItemInput, LocationIntent, LocationSetResult, SharedLocation } from 'kehikot-module-protocol'
 import type { Host, Press } from '../src/wire/use-kehikot.ts'
 
-import { FIRST, GH_URL, HEAD, MERGE_BASE } from './fake.ts'
+import { inThread } from '../src/diff/patch.ts'
+
+import { FIRST, GH_URL, HEAD, MERGE_BASE, PATCH } from './fake.ts'
 
 /**
  * The words and the controls on screen, asserted by rendering the real page
@@ -152,6 +154,7 @@ function fakeApi(start: Partial<Draft> = {}) {
     taken: [] as string[][],
     shots: 0,
     draftReads: 0,
+    patches: 0,
   }
   const state = { draft: { ...emptyDraft(changeOf(target)), ...start } as Draft }
   /* As the stream does: once as it opens, then at each change the test sends. */
@@ -159,6 +162,8 @@ function fakeApi(start: Partial<Draft> = {}) {
   let n = state.draft.comments.length
   const api: Api = {
     change: () => Promise.resolve(change),
+    /* Parsed in the test's own thread: the same parser the worker runs. */
+    patch: (url, head) => (calls.patches++, inThread(`${url}|${head}`, PATCH, false)),
     draft: () => (calls.draftReads++, Promise.resolve(state.draft)),
     draftChanges: (_p, _u, onChange) => {
       streams.push(onChange)
@@ -250,7 +255,12 @@ async function opened(start: Partial<Draft> = {}, over: Partial<Host> = {}) {
   const made = fakeApi(start)
   const view = render(<Screen host={host(over)} api={made.api} />)
   await waitFor(() => expect(view.container.querySelector('[data-ref="gh#46"] h2')?.textContent).toContain('feat'))
-  if (over.projectPath !== null) await screen.findByRole('article', { name: 'The review' })
+  if (over.projectPath !== null) {
+    await screen.findByRole('article', { name: 'The review' })
+    /* The diff is read, and every open file's lines are drawn: the points are under them. */
+    await screen.findByTestId('diff-sum')
+    await waitFor(() => expect(screen.queryByText('Reading its lines…')).toBeNull())
+  }
   return { ...made, ...view }
 }
 
@@ -381,28 +391,57 @@ describe('the review, as a document', () => {
     expect(fireEvent.click(link)).toBe(true)
   })
 
-  test('no diff is drawn here any more: no file, no line gutter, no commit picker', async () => {
+  test('the diff of the whole change is drawn, every file listed, and a point sits right under its line', async () => {
     const { container } = await opened({ comments: [comment({ id: 'c-1' })] })
-    expect(container.querySelector('[data-file]')).toBeNull()
-    expect(container.querySelector('.diff-row')).toBeNull()
+    await waitFor(() => expect(card('c-1')).toBeTruthy())
+    expect([...container.querySelectorAll('[data-file]')].map((f) => f.getAttribute('data-file'))).toEqual(['src/one.ts', 'src/gone.ts', 'logo.png'])
+    const file = container.querySelector('[data-file="src/one.ts"]')!
+    expect(file.contains(card('c-1'))).toBe(true)
+    /* The row before the card is its line: new line 11. */
+    const row = card('c-1').closest('.diff-inset')!.previousElementSibling!
+    expect(row.getAttribute('data-line-new')).toBe('11')
+    expect(within(file as HTMLElement).getByTestId('file-comments').textContent).toBe('1 draft')
+    expect(screen.getByTestId('diff-sum').textContent).toContain('3 files')
+    /* Parsed once. */
     expect(optionsOf('showing').some((label) => label.includes('first: lay the file down'))).toBe(false)
   })
 
-  test('verdict and summary come first, then the points, the evidence, and the send', async () => {
+  test('verdict and summary come first, then the send, then the change with its points', async () => {
     const { container } = await opened({ comments: [comment({ id: 'c-1' })], summary: 'Overall fine.', verdict: 'approve' })
+    await waitFor(() => expect(card('c-1')).toBeTruthy())
     const order = [...container.querySelectorAll('[aria-label="The review"] > section')].map((s) => s.getAttribute('aria-label'))
-    expect(order).toEqual(['Verdict and summary', 'Points', 'Evidence', 'Send'])
+    expect(order).toEqual(['Verdict and summary', 'Send', 'The change and its points'])
     expect((screen.getByLabelText(/Summary/) as HTMLTextAreaElement).value).toBe('Overall fine.')
     expect(screen.getByRole('radio', { name: 'Approve' }).getAttribute('aria-checked')).toBe('true')
   })
 
-  test('a point is a card with its code reference, its quoted code, its words and its state', async () => {
-    await opened({ comments: [comment({ id: 'c-1', startLine: 9, line: 11, quote: 'const a = 1\nconst b = 2' })] })
+  test('a point is a card with its code reference, its words and its state; the lines it covers are marked above it', async () => {
+    const { container } = await opened({ comments: [comment({ id: 'c-1', startLine: 10, line: 11, quote: 'context before\nis this' })] })
+    await waitFor(() => expect(card('c-1')).toBeTruthy())
     const one = within(card('c-1'))
-    expect(one.getByRole('button', { name: 'src/one.ts:9-11@f982d895' })).toBeTruthy()
-    expect(card('c-1').querySelector('pre')?.textContent).toBe('const a = 1\nconst b = 2')
+    expect(one.getByRole('button', { name: 'src/one.ts:10-11@f982d895' })).toBeTruthy()
+    /* Under its own lines the quote would only repeat them. */
+    expect(card('c-1').querySelector('pre')).toBeNull()
+    expect([...container.querySelectorAll('[data-covered="yes"]')].map((r) => r.getAttribute('data-line-new'))).toEqual(['10', '11'])
     expect(card('c-1').textContent).toContain('words of c-1')
     expect(card('c-1').getAttribute('data-state')).toBe('draft')
+  })
+
+  test('a point whose lines are not in this diff is folded apart, with the reason and its quote; nothing is lost', async () => {
+    await opened({
+      comments: [
+        comment({ id: 'c-1', commit: FIRST, quote: 'something else entirely' }),
+        comment({ id: 'c-2', view: 'commit', commit: FIRST, parent: MERGE_BASE }),
+        comment({ id: 'c-3' }),
+      ],
+    })
+    const apart = await screen.findByTestId('apart')
+    await waitFor(() => expect(apart.textContent).toContain('2 points are not on a line of this diff'))
+    expect(apart.contains(card('c-1'))).toBe(true)
+    expect(card('c-1').textContent).toContain('those lines have changed since')
+    expect(card('c-1').querySelector('pre')?.textContent).toBe('something else entirely')
+    expect(card('c-2').textContent).toContain('own diff')
+    expect(apart.contains(card('c-3'))).toBe(false)
   })
 
   test('with several changes selected it reviews one and offers the others', async () => {
@@ -511,17 +550,27 @@ describe('a point’s code reference, and a comment asked for at a place', () =>
     await waitFor(() => expect(made.calls.focus.at(-1)).toEqual(['gh#46', 'feat: an official module list', asking({ intent: 'show' })]))
   })
 
-  test('New point… takes a file and lines typed by the person', async () => {
+  test('pressing a line number opens a new point under that line; shift-pressing another makes it a range', async () => {
     const { calls } = await opened()
-    fireEvent.click(screen.getByRole('button', { name: 'New point…' }))
-    const where = within(screen.getByTestId('new-point-where'))
-    expect((where.getByRole('button', { name: 'Write the point' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.change(where.getByLabelText('File'), { target: { value: 'src/one.ts' } })
-    fireEvent.change(where.getByLabelText('Lines'), { target: { value: '11' } })
-    fireEvent.click(where.getByRole('button', { name: 'Write the point' }))
-    fireEvent.change(screen.getByLabelText('New point at src/one.ts:11', { selector: 'textarea' }), { target: { value: 'Why?' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Comment on new line 11 of src/one.ts' }))
+    expect(screen.getByLabelText('New point at src/one.ts:11', { selector: 'textarea' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Comment on new line 13 of src/one.ts' }), { shiftKey: true })
+    const box = screen.getByLabelText('New point at src/one.ts:11-13', { selector: 'textarea' })
+    /* Under the range's last line. */
+    expect(screen.getByTestId('new-point').closest('.diff-inset')!.previousElementSibling!.getAttribute('data-line-new')).toBe('13')
+    fireEvent.change(box, { target: { value: 'Why?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add to review' }))
-    await waitFor(() => expect(calls.added).toEqual([{ view: 'all', commit: HEAD, path: 'src/one.ts', side: 'new', line: 11, body: 'Why?' }]))
+    await waitFor(() => expect(calls.added).toEqual([{ view: 'all', commit: HEAD, path: 'src/one.ts', side: 'new', line: 13, startLine: 11, body: 'Why?' }]))
+    await waitFor(() => expect(screen.queryByTestId('new-point')).toBeNull())
+    /* The new point is under its line. */
+    await waitFor(() => expect(card('c-1')).toBeTruthy())
+  })
+
+  test('a press on the other column starts again there, on the removed line', async () => {
+    await opened()
+    fireEvent.click(await screen.findByRole('button', { name: 'Comment on new line 11 of src/one.ts' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment on old line 11 of src/one.ts' }), { shiftKey: true })
+    expect(screen.getByLabelText('New point at src/one.ts:11 (removed)', { selector: 'textarea' })).toBeTruthy()
   })
 
   test('a refusal from the server is shown under the words, and the words are kept', async () => {
@@ -537,14 +586,16 @@ describe('a point’s code reference, and a comment asked for at a place', () =>
 })
 
 describe('what the person does with a point', () => {
-  test('an agent’s point is marked as an agent’s and offers Keep; Remove takes two presses', async () => {
+  test('an agent’s point is marked as an agent’s and offers Approve; Remove takes two presses', async () => {
     const { calls } = await opened({ comments: [comment({ id: 'c-1', by: 'agent' }), comment({ id: 'c-2' })] })
+    await waitFor(() => expect(card('c-1')).toBeTruthy())
     expect(within(card('c-1')).getByText('agent')).toBeTruthy()
-    expect(within(card('c-2')).queryByRole('button', { name: 'Keep' })).toBeNull()
-    fireEvent.click(within(card('c-1')).getByRole('button', { name: 'Keep' }))
+    expect(within(card('c-2')).queryByRole('button', { name: 'Approve' })).toBeNull()
+    fireEvent.click(within(card('c-1')).getByRole('button', { name: 'Approve' }))
     await waitFor(() => expect(calls.kept).toEqual(['c-1']))
     await waitFor(() => expect(card('c-1').getAttribute('data-state')).toBe('kept'))
-    expect(within(card('c-1')).queryByRole('button', { name: 'Keep' })).toBeNull()
+    expect(within(card('c-1')).getByText('approved')).toBeTruthy()
+    expect(within(card('c-1')).queryByRole('button', { name: 'Approve' })).toBeNull()
     fireEvent.click(within(card('c-2')).getByRole('button', { name: 'Remove' }))
     expect(calls.dropped).toEqual([])
     fireEvent.click(within(card('c-2')).getByRole('button', { name: 'Remove it?' }))
@@ -607,7 +658,7 @@ describe('evidence', () => {
 
   test('the Evidence section lists everything, says which point it supports, and the person can remove it', async () => {
     const { calls } = await opened({ comments: [comment({ id: 'c-1' })], evidence: [proof({ id: 'e-000000000001', point: 'c-1', run: 'review-pass' })] })
-    const section = within(screen.getByRole('region', { name: 'Evidence' }))
+    const section = within(document.querySelector('[aria-label="Evidence"]') as HTMLElement)
     expect(section.getByText(/collected by an agent \(run review-pass\) · on src\/one\.ts:11@f982d895/)).toBeTruthy()
     fireEvent.click(section.getByRole('button', { name: 'Remove' }))
     fireEvent.click(section.getByRole('button', { name: 'Remove it?' }))
@@ -651,8 +702,8 @@ describe('sending', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send review…' }))
     const confirm = within(await screen.findByTestId('confirm'))
     expect(confirm.getByText('Nothing has been posted yet. This is what will be:')).toBeTruthy()
-    expect(confirm.getByText(/2 points, 1 of them drafted by an agent and kept by you, posted under your name\./)).toBeTruthy()
-    expect(confirm.getByText(/1 agent point you have not kept stays here as a draft, unsent\./)).toBeTruthy()
+    expect(confirm.getByText(/2 points, 1 of them drafted by an agent and approved by you, posted under your name\./)).toBeTruthy()
+    expect(confirm.getByText(/1 agent point you have not approved stays here as a draft, unsent\./)).toBeTruthy()
     expect(confirm.getByText('A summary of 12 characters.')).toBeTruthy()
     expect(confirm.getByText('Approve')).toBeTruthy()
     await waitFor(() => expect(screen.getByTestId('confirm').textContent).toContain('To o/r#46 on GitHub, through your own gh login — as Jalez.'))
@@ -697,7 +748,7 @@ describe('sending', () => {
   test('with nothing the person may send, Send is not offered as a live button', async () => {
     await opened({ comments: [comment({ id: 'c-1', by: 'agent' })] })
     expect((screen.getByRole('button', { name: 'Send review…' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByRole('region', { name: 'Send' }).textContent).toContain('1 agent point is not kept yet')
+    expect(screen.getByRole('region', { name: 'Send' }).textContent).toContain('1 agent point is not approved yet')
   })
 
   test('a send that is refused shows the tracker’s words and leaves the review as the server says it is', async () => {

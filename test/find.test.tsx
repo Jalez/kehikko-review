@@ -33,7 +33,7 @@ const point = (id: string, line: number, body: string): Comment => ({
 
 const ignore = () => Promise.resolve()
 const card = (comment: Comment) => (
-  <PointCard comment={comment} onLocate={() => {}} onReword={ignore} onDrop={ignore} onKeep={ignore} onResolve={ignore} />
+  <PointCard comment={comment} onLocate={() => Promise.resolve(null)} onReword={ignore} onDrop={ignore} onKeep={ignore} onResolve={ignore} />
 )
 
 function points() {

@@ -1119,6 +1119,15 @@ export async function answer(
       return ok({ target, ref: spell(target), ...change.value.described, commits: change.value.commits, more: change.value.more })
     }
 
+    /* The diff of the whole change at the head the page read: what its points are drawn on. Cached
+       by change and head (`forge/read.ts`), so a page reopened on the same head runs nothing. */
+    if (path === '/api/diff') {
+      const head = query.get('head') ?? ''
+      if (!isSha(head)) return bad('head is the commit the change is at, as /api/change said.')
+      const patch = await diff(deps.run, target, { view: 'all', sha: head })
+      return patch.ok ? ok({ head, text: patch.value.text, truncated: patch.value.truncated }) : bad(patch.error, 502)
+    }
+
     if (path === '/api/draft') {
       const asked = query.get('projectPath')
       const at = asked?.trim() ? await resolveDoorProject(asked) : null
