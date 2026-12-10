@@ -18,10 +18,13 @@ import {
   dropRunComments,
   keepComment,
   logSend,
+  markSent,
+  mayMarkSent,
   metaOf,
   personMaySend,
   proposalOf,
   proposeReview,
+  reconcile,
   replaceable,
   resolveComment,
   rewordComment,
@@ -34,7 +37,7 @@ import {
   takeProposal,
 } from './review/draft.ts'
 import { mimeOf, takeEvidence } from './evidence.ts'
-import { postReply, threads as readThreads, type Thread } from './forge/threads.ts'
+import { postReply, postedOf, threads as readThreads, type Thread } from './forge/threads.ts'
 import { isSkillPath, skillAt } from './skills.ts'
 import { keyOf } from './review/key.ts'
 import { shotsOf } from './review/shots.ts'
@@ -442,6 +445,37 @@ async function sendReply(deps: Deps, projectPath: string | null, target: Target,
   })
 }
 
+/**
+ * Mark the draft points the tracker already has as sent, on threads just read for another reason
+ * (`read_threads`, `draft_reply`, `mark_sent`). It asks the tracker nothing itself, and writes the
+ * review only when a point matched. A review that cannot be read is left as it is: reading threads
+ * does not fail over bookkeeping.
+ */
+function settle(deps: Deps, projectPath: string | null, target: Target, found: readonly Thread[]): string[] {
+  const before = readDraftFor(projectPath, target)
+  if (!before.ok) return []
+  const posted = postedOf(found, before.value.change.url)
+  if (!reconcile(before.value, posted, deps.now()).matched.length) return []
+  let matched: string[] = []
+  const after = changeDraft(projectPath, target, (was) => {
+    const got = reconcile(was, posted, deps.now())
+    matched = got.matched
+    return { ok: true, draft: got.draft }
+  })
+  return after.ok ? matched : []
+}
+
+/** A note id as an agent may give it: the number, or a link ending in one (`#note_123`, `#discussion_r123`). */
+const noteOf = (value: unknown): string | null => {
+  const given = typeof value === 'number' && Number.isInteger(value) && value > 0 ? String(value) : typeof value === 'string' && value.length <= 600 ? value.trim() : ''
+  return /^(?:https:\/\/\S*(?:#note_|#discussion_r|#issuecomment-|#pullrequestreview-))?([1-9][0-9]{0,19})$/.exec(given)?.[1] ?? null
+}
+
+const settledSays = (ids: readonly string[]): string[] =>
+  ids.length
+    ? ['', `${ids.length} draft point${ids.length === 1 ? ' was' : 's were'} already on the tracker (the same words on the same line), so ${ids.length === 1 ? 'it is' : 'they are'} now marked sent: ${ids.join(', ')}.`]
+    : []
+
 /* ------------------------------------------------------------------ *
  * The MCP door, for agents
  * ------------------------------------------------------------------ */
@@ -494,8 +528,10 @@ const ANNOTATIONS: Record<string, Record<string, boolean>> = {
   add_evidence: { ...WRITES, openWorldHint: false },
   read_review_md: { ...READS, openWorldHint: false },
   read_focus: { ...READS, openWorldHint: false },
-  read_threads: { ...READS, openWorldHint: true },
+  /* It reads the tracker, and marks sent the draft points it finds there already: a write, if only of what is so. */
+  read_threads: { ...WRITES, idempotentHint: true, openWorldHint: true },
   draft_reply: { ...REPLACES, openWorldHint: false },
+  mark_sent: { ...WRITES, openWorldHint: true },
 }
 
 function tools() {
@@ -665,7 +701,8 @@ function listed() {
       name: 'read_threads',
       description:
         'The review comments a change has received, as threads, read from the tracker now: each thread’s id, where it is (path:line, or the conversation), who said what, and on GitLab whether it is resolved. '
-        + 'For the author of a change, before draft_reply. The ids it prints are what draft_reply takes.',
+        + 'For the author of a change, before draft_reply. The ids it prints are what draft_reply takes. '
+        + 'A draft point whose same words are already on its file and line is marked sent as it reads, whoever posted it; nothing else in the draft changes.',
       inputSchema: { type: 'object', properties: { ...PROJECT, ...CHANGE }, required: ['project', 'change'] },
     },
     {
@@ -684,6 +721,24 @@ function listed() {
           todo: { type: 'string', description: 'What to change in the code for this thread, in a few plain lines; empty when nothing needs to change.' },
         },
         required: ['project', 'change', 'thread', 'body'],
+      },
+    },
+    {
+      name: 'mark_sent',
+      description:
+        'Mark one of your own draft points as sent, when it is already on the tracker by another way than Review’s Send (you posted it yourself, with the person’s say-so). '
+        + 'Name the point by its id from read_review and the note by the id the tracker gave it (or its link). The note is looked up on the tracker first; one that is not there marks nothing. '
+        + 'Only an agent’s point the person has not kept: the person’s own and a point they kept stay theirs (read_threads marks those sent when the same words are on their line).'
+        + NOT_SENT,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          ...PROJECT,
+          ...CHANGE,
+          id: { type: 'string', description: 'The point’s id, from read_review.' },
+          note: { type: 'string', description: 'The posted note’s id as the tracker numbers it (123), or its link ending #note_123 or #discussion_r123.' },
+        },
+        required: ['project', 'change', 'id', 'note'],
       },
     },
   ]
@@ -906,10 +961,29 @@ async function callAt(deps: Deps, name: string, args: Record<string, unknown>, p
   if (name === 'read_threads') {
     const [found, described, me] = await Promise.all([readThreads(deps.run, target), describe(deps.run, target), login(deps.run, target)])
     const by = described.ok ? described.value.author : ''
+    const threads = need(found)
     return [
       `The tracker is signed in as ${me ?? '(it would not say)'}; ${spell(target)} is by ${by || 'somebody it did not name'}.`,
-      printThreads(spell(target), need(found)),
+      printThreads(spell(target), threads),
+      ...settledSays(settle(deps, projectPath, target, threads)),
     ].join('\n')
+  }
+
+  if (name === 'mark_sent') {
+    const id = str(args.id, 40)
+    if (!id) throw new Error('id is the point’s id, from read_review.')
+    const wanted = noteOf(args.note)
+    if (!wanted) throw new Error('note is the id of the note you posted, as the tracker numbers it (123, or a link ending #note_123 or #discussion_r123).')
+    /* Refused before the tracker is asked, when the point is not one this agent may mark. */
+    const before = need(readDraftFor(projectPath, target))
+    const refused = mayMarkSent(before, id)
+    if (refused) throw new Error(refused)
+    const found = need(await readThreads(deps.run, target))
+    const note = postedOf(found, before.change.url).find((n) => n.id === wanted)
+    if (!note) throw new Error(`There is no note ${wanted} on ${spell(target)} now, so nothing was marked. read_threads lists what the tracker has.`)
+    need(changeDraft(projectPath, target, (was) => markSent(was, id, note, deps.now())))
+    const others = settle(deps, projectPath, target, found)
+    return [`Marked ${id} sent, as note ${wanted}${note.url ? ` (${note.url})` : ''}. The page shows it as sent, with a link to it.`, ...settledSays(others)].join('\n')
   }
 
   if (name === 'draft_reply') {
@@ -920,7 +994,9 @@ async function callAt(deps: Deps, name: string, args: Record<string, unknown>, p
     const todo = args.todo === undefined || args.todo === null ? '' : typeof args.todo === 'string' && args.todo.length <= MAX_BODY ? args.todo.trim() : null
     if (todo === null) throw new Error(`todo is text, at most ${MAX_BODY} characters.`)
     need(readDraftFor(projectPath, target))
-    const found: Thread | undefined = need(await readThreads(deps.run, target)).find((one) => one.id === thread)
+    const all = need(await readThreads(deps.run, target))
+    settle(deps, projectPath, target, all)
+    const found: Thread | undefined = all.find((one) => one.id === thread)
     if (!found) throw new Error(`There is no thread ${thread} on ${spell(target)} now. read_threads lists them.`)
     const first = found.notes[0]
     const last = found.notes[found.notes.length - 1]
