@@ -579,6 +579,82 @@ export function stamp(draft: Draft, ids: readonly string[], sent: Sent): Draft {
   return { ...draft, comments: draft.comments.map((c) => (which.has(c.id) && !c.sent ? { ...c, sent } : c)) }
 }
 
+/* ------------------------------------------------------------------ *
+ * What is already on the tracker
+ * ------------------------------------------------------------------ */
+
+/** A note the tracker already has, as read with its threads (`postedOf` in forge/threads.ts). */
+export interface Posted {
+  id: string
+  body: string
+  /** When the tracker says it was written. */
+  at: string
+  /** The file and line numbers of a note that starts an inline thread. A reply or a conversation note has none. */
+  path?: string
+  lines: number[]
+  url?: string
+}
+
+/** Two bodies are the same words when they are equal once line endings and the ends are evened out. Any other edit is a different comment. */
+const sameWords = (a: string, b: string): boolean => a.replace(/\r\n/g, '\n').trim() === b.replace(/\r\n/g, '\n').trim()
+
+const sentAs = (note: Posted, now: string): Sent => ({ at: (note.at || now).slice(0, 40), ...(note.url ? { url: note.url } : {}) })
+
+/**
+ * Mark as sent the draft points the tracker already has, whoever posted them: one that went out
+ * another way (an agent with `glab`, the person on the forge's own page) is not a draft any more,
+ * and the page must not say it is. A point matches a note that starts an inline thread on the same
+ * file and line with the same words; each note settles one point at most, and a note a sent point
+ * already links to settles none. Whose point it is does not matter: this records what the tracker
+ * says, it decides nothing. Pure; `matched` names the points it marked.
+ */
+export function reconcile(draft: Draft, posted: readonly Posted[], now: string): { draft: Draft; matched: string[] } {
+  const taken = new Set(draft.comments.flatMap((c) => (c.sent?.url ? [c.sent.url] : [])))
+  const stamps = new Map<string, Sent>()
+  for (const comment of draft.comments) {
+    if (comment.sent) continue
+    const note = posted.find(
+      (n) =>
+        !taken.has(n.id)
+        && !(n.url && taken.has(n.url))
+        && n.path !== undefined
+        && (n.path === comment.path || n.path === comment.oldPath)
+        && n.lines.includes(comment.line)
+        && sameWords(n.body, comment.body),
+    )
+    if (!note) continue
+    taken.add(note.id)
+    if (note.url) taken.add(note.url)
+    stamps.set(comment.id, sentAs(note, now))
+  }
+  if (!stamps.size) return { draft, matched: [] }
+  return { draft: { ...draft, comments: draft.comments.map((c) => (stamps.has(c.id) ? { ...c, sent: stamps.get(c.id)! } : c)) }, matched: [...stamps.keys()] }
+}
+
+/** Why an agent may not mark this point sent, or null when it may: its own unsent point that the person has not kept. */
+export function mayMarkSent(draft: Draft, id: unknown): string | null {
+  const was = find(draft, id)
+  if (!was) return NO_SUCH(id)
+  if (was.sent) return 'That point is already marked sent.'
+  if (was.by === 'person') return 'That point is the person’s own, so an agent does not mark it sent. read_threads marks it sent when the same words are on its line.'
+  if (was.kept) return 'The person kept that point, so it is theirs and an agent does not mark it sent. read_threads marks it sent when the same words are on its line.'
+  return null
+}
+
+/**
+ * An agent says it posted its own point itself, and names the note. The doors find that note on the
+ * tracker first, so `note` is something the tracker has, not a claim. The person's own point and a
+ * point they kept are theirs: an agent does not mark those (a matching note still does, through `reconcile`).
+ */
+export function markSent(draft: Draft, id: unknown, note: Posted, now: string): Changed {
+  const refused = mayMarkSent(draft, id)
+  if (refused) return { ok: false, error: refused }
+  const was = find(draft, id)!
+  const linked = note.url ?? note.id
+  if (draft.comments.some((c) => c.sent?.url && c.sent.url === linked)) return { ok: false, error: `Another point is already marked sent as note ${note.id}.` }
+  return { ok: true, draft: { ...draft, comments: draft.comments.map((c) => (c === was ? { ...c, sent: sentAs(note, now) } : c)) } }
+}
+
 /** File one send in the draft's own history. `settled` also clears the summary and verdict that went out with it. */
 export function logSend(draft: Draft, entry: SentRecord, settled: boolean): Draft {
   return {

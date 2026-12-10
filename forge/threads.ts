@@ -1,4 +1,5 @@
-import { MAX_BODY, MAX_SAID, THREAD } from '../review/shape.ts'
+import type { Posted } from '../review/draft.ts'
+import { MAX_BODY, THREAD } from '../review/shape.ts'
 import { post } from '../review/send.ts'
 
 import type { Target } from './locate.ts'
@@ -23,6 +24,10 @@ export interface ThreadNote {
   author: string
   body: string
   at: string
+  /** The forge's id for this note (GitHub comment or review id, GitLab note id), when it said one. */
+  id?: string
+  /** Where the forge shows it, when it said (GitHub's `html_url`). GitLab's is made from the change's URL. */
+  url?: string
 }
 
 export interface Thread {
@@ -33,7 +38,24 @@ export interface Thread {
   notes: ThreadNote[]
   /** GitLab says whether a discussion is resolved; GitHub's REST answer does not. */
   resolved?: boolean
+  /** An inline thread's file and every line number its first note names: what a draft point is matched against. */
+  path?: string
+  lines?: number[]
 }
+
+/** A forge's note id as text, or undefined. */
+const noteId = (value: unknown): string | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? String(value) : undefined)
+const https = (value: unknown): string | undefined => (typeof value === 'string' && /^https:\/\//.test(value) ? value.slice(0, 600) : undefined)
+/**
+ * One note. The body is kept up to a draft comment's own ceiling (`MAX_BODY`), not cut at what a
+ * reply quotes (`MAX_SAID`): a point already on the tracker is recognised by its whole words.
+ */
+const noteOf = (id: unknown, author: unknown, body: unknown, at: unknown, url?: unknown): ThreadNote => {
+  const known = noteId(id)
+  const where = https(url)
+  return { author: text(author, MAX_PERSON), body: text(body, MAX_BODY), at: text(at, 40), ...(known ? { id: known } : {}), ...(where ? { url: where } : {}) }
+}
+const numbers = (...values: unknown[]): number[] => [...new Set(values.filter((v): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0))]
 
 export const MAX_THREADS = 100
 const PAGE = 100
@@ -72,8 +94,13 @@ export function readGithubInline(answer: string): Read<Thread[]> {
     const id = `gh-comment:${root}`
     if (!THREAD.test(id)) continue
     const line = typeof one.line === 'number' ? one.line : typeof one.original_line === 'number' ? one.original_line : null
-    const thread = threads.get(id) ?? { id, where: `${text(one.path, 1000)}${line ? `:${line}` : ''}`, notes: [] }
-    thread.notes.push({ author: text(record(one.user)?.login, MAX_PERSON), body: text(one.body, MAX_SAID), at: text(one.created_at, 40) })
+    const path = text(one.path, 1000)
+    const thread = threads.get(id) ?? { id, where: `${path}${line ? `:${line}` : ''}`, notes: [] }
+    if (root === one.id && path) {
+      thread.path = path
+      thread.lines = numbers(one.line, one.original_line)
+    }
+    thread.notes.push(noteOf(one.id, record(one.user)?.login, one.body, one.created_at, one.html_url))
     threads.set(id, thread)
   }
   return { ok: true, value: [...threads.values()].slice(0, MAX_THREADS) }
@@ -88,7 +115,7 @@ export function readGithubConversation(reviews: string, comments: string): Read<
   for (const raw of [...a, ...b].slice(0, PAGE * 2)) {
     const one = record(raw)
     if (!one || typeof one.body !== 'string' || !one.body.trim()) continue
-    notes.push({ author: text(record(one.user)?.login, MAX_PERSON), body: text(one.body, MAX_SAID), at: text(one.submitted_at ?? one.created_at, 40) })
+    notes.push(noteOf(one.id, record(one.user)?.login, one.body, one.submitted_at ?? one.created_at, one.html_url))
   }
   notes.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : 0))
   return { ok: true, value: notes.length ? { id: 'gh-conversation', where: 'the conversation', notes } : null }
@@ -112,8 +139,9 @@ export function readGitlabDiscussions(answer: string): Read<Thread[]> {
     threads.push({
       id,
       where: path ? `${path}${line ? `:${line}` : ''}` : 'the conversation',
-      notes: notes.map((n) => ({ author: text(record(n.author)?.username, MAX_PERSON), body: text(n.body, MAX_SAID), at: text(n.created_at, 40) })),
+      notes: notes.map((n) => noteOf(n.id, record(n.author)?.username, n.body, n.created_at)),
       ...(resolvable ? { resolved: notes.every((n) => n.resolvable !== true || n.resolved === true) } : {}),
+      ...(path ? { path, lines: numbers(position?.new_line, position?.old_line) } : {}),
     })
   }
   return { ok: true, value: threads.slice(0, MAX_THREADS) }
@@ -138,6 +166,24 @@ export async function threads(run: Runner, target: Target): Promise<Read<Thread[
   const conversation = readGithubConversation(reviews.text, comments.text)
   if (!conversation.ok) return conversation
   return { ok: true, value: [...(conversation.value ? [conversation.value] : []), ...found.value] }
+}
+
+/**
+ * Every note on the change with an id, as `reconcile` and `markSent` read them. Only the first note
+ * of an inline thread carries its file and lines: a draft point starts a thread, it never replies in
+ * one. GitLab's notes are linked through the change's own URL, as a send links them.
+ */
+export function postedOf(found: readonly Thread[], changeUrl: string): Posted[] {
+  const out: Posted[] = []
+  for (const thread of found) {
+    thread.notes.forEach((note, at) => {
+      if (!note.id) return
+      const url = note.url ?? (thread.id.startsWith('gl-') ? `${changeUrl}#note_${note.id}` : undefined)
+      const first = at === 0 && thread.path
+      out.push({ id: note.id, body: note.body, at: note.at, lines: first ? (thread.lines ?? []) : [], ...(first ? { path: thread.path } : {}), ...(url ? { url } : {}) })
+    })
+  }
+  return out
 }
 
 /** The request that posts a reply to one thread, or `null` for a thread this module cannot answer. */

@@ -382,6 +382,7 @@ describe('the MCP door', () => {
       'read_focus',
       'read_threads',
       'draft_reply',
+      'mark_sent',
     ])
     /* The decision this module is built around: an agent drafts, a person sends. */
     for (const one of tools) expect(one.name).not.toMatch(/send|submit|post|publish|approve/i)
@@ -413,8 +414,9 @@ describe('the MCP door', () => {
       add_evidence: 'writes',
       read_review_md: 'reads',
       read_focus: 'reads',
-      read_threads: 'reads',
+      read_threads: 'writes',
       draft_reply: 'destroys',
+      mark_sent: 'writes',
     })
     for (const one of tools) {
       expect(Object.keys(one.inputSchema.properties)).toContain('project')

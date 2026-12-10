@@ -360,7 +360,7 @@ that if the approval after it fails, a second press does not post it twice.
 `/mcp`, with `list_reviews`, `read_review`, `read_change`, `read_diff`,
 `add_comment`, `reword_comment`, `drop_comment`, `set_verdict`,
 `propose_review`, `drop_run_comments`, and since 1.1.0 `add_evidence`,
-`read_review_md`, `read_focus`, `read_threads` and `draft_reply`. Each takes the absolute `project`
+`read_review_md`, `read_focus`, `read_threads` and `draft_reply`, and since 2.3.1 `mark_sent`. Each takes the absolute `project`
 (`projectPath`, its name before, is still read) and the change — its tracker
 URL, or for a change that already has a draft, `owner/repo#12` /
 `group/project!12`.
@@ -420,6 +420,16 @@ from before that is read as the person's). An agent may change its own.
 - `read_threads` reads the review comments a change received, as threads
   (GitHub: each review comment's thread, and the conversation; GitLab: each
   discussion), and says who the tracker is signed in as and who wrote the change.
+  On the threads it read it marks sent every unsent draft point whose same
+  words start a thread on the same file and line, whoever posted it (an agent
+  with `glab`, the person on the forge's page), linked to that comment. No
+  extra request and nothing on a clock: only the read it already makes, and
+  the review is written only when a point matched. Different words are a
+  different comment and leave the point a draft.
+- `mark_sent({ id, note })` marks an agent's own unsent point sent with the
+  note it posted (the tracker's id, or a link ending `#note_123` /
+  `#discussion_r123`), after finding that note on the tracker. The person's
+  points and points they kept are refused.
 - `draft_reply({ thread, body, todo? })` keeps one reply per thread in the
   review's Replies, never over the person's. The person reads, edits and posts
   each from the page (**Post reply…**, then **Post it**): the reply goes to its
