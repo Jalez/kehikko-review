@@ -144,9 +144,10 @@ export function Who({ by }: { by: Comment['by'] }) {
 }
 
 /**
- * One point of the review, as a card: its code reference (pressing it points the file and diff viewers at the
- * lines), who wrote it and where it stands, its words, what a run said about it, the evidence
- * attached to it, and — while it is a draft — Edit, Keep and Remove.
+ * One point of the review, as a card under its line in the diff (or in the list of points not on a
+ * line): who wrote it and where it stands, its words, what a run said about it, the evidence
+ * attached to it, and — while it is a draft — Approve (an agent's), Edit and Remove. Its code
+ * reference points the other modules that show code at the lines.
  *
  * A SENT point offers none of those. It is on the tracker, where people may have read and answered
  * it; the copy here is a record of what was said, and a record that can be edited is not one. It can
@@ -156,7 +157,7 @@ export function Who({ by }: { by: Comment['by'] }) {
 export function PointCard({
   comment,
   stale,
-  located,
+  quoted = true,
   evidence,
   onLocate,
   onReword,
@@ -167,11 +168,12 @@ export function PointCard({
   comment: Comment
   /** Why this point is not against the current code, when it is not. */
   stale?: string | null
-  /** What became of the last press on its code reference, when it was not taken. */
-  located?: string | null
+  /** Whether to show the lines it quotes. Under its own line in the diff they are just above it. */
+  quoted?: boolean
   /** The evidence attached to it, drawn small. */
   evidence?: React.ReactNode
-  onLocate(): void
+  /** Point the modules that show code at its lines; what became of it when it was not taken. */
+  onLocate(): Promise<string | null>
   onReword(id: string, body: string): Promise<void>
   onDrop(id: string): Promise<void>
   onKeep(id: string): Promise<void>
@@ -185,6 +187,7 @@ export function PointCard({
      paragraph. */
   const [armed, setArmed] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [located, setLocated] = useState<string | null>(null)
   const state = stateOf(comment)
   const act = (does: Promise<void>) => {
     setError(null)
@@ -235,7 +238,10 @@ export function PointCard({
           className="min-w-0 flex-1 truncate text-left font-mono text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground"
           title={`Show ${comment.path} at ${comment.startLine !== undefined ? `lines ${comment.startLine}–${comment.line}` : `line ${comment.line}`} in the modules that show code`}
           data-code={comment.id}
-          onClick={onLocate}
+          onClick={() => {
+            setLocated(null)
+            void onLocate().then(setLocated)
+          }}
         >
           {codeLabel(comment)}
         </button>
@@ -245,7 +251,7 @@ export function PointCard({
       </div>
       {located ? <p className="text-muted-foreground" data-testid="located">{located}</p> : null}
       {stale ? <p className="text-del-mark">{stale}</p> : null}
-      {comment.quote.trim() ? (
+      {quoted && comment.quote.trim() ? (
         <pre className="max-h-24 min-w-0 overflow-auto rounded-sm bg-muted px-1.5 py-1 font-mono text-[0.65rem] leading-4 whitespace-pre">{comment.quote}</pre>
       ) : null}
       <p className="whitespace-pre-wrap text-[0.75rem] leading-snug [overflow-wrap:anywhere]">{comment.body}</p>
@@ -268,7 +274,7 @@ export function PointCard({
             </Button>
             {comment.by === 'agent' && !comment.kept ? (
               <Button type="button" variant="outline" size="sm" className={SMALL} onClick={() => act(onKeep(comment.id))}>
-                Keep
+                Approve
               </Button>
             ) : null}
             <Button
@@ -288,7 +294,8 @@ export function PointCard({
   )
 }
 
-const STATE_WORD: Record<PointState, string> = { draft: 'draft', kept: 'kept', sent: 'sent', resolved: 'resolved' }
+/* `kept` in the file; Approve on the page, which is the person's word for it. */
+const STATE_WORD: Record<PointState, string> = { draft: 'draft', kept: 'approved', sent: 'sent', resolved: 'resolved' }
 
 const SEVERITY_WORD: Record<Severity, string> = { blocking: 'Blocking', risk: 'Risk', nice: 'Nice to have' }
 const EVIDENCE_WORD: Record<EvidenceKind, string> = { line: 'Line', test: 'Test', doc: 'Document', practice: 'Practice' }

@@ -1,0 +1,53 @@
+# Screenshots of the review in the change's diff, to be looked at: verdict, summary and Send at the
+# top, the points under their lines, a new point being written under a range, and the points not on
+# a line, at 900, 380, 280 and 200 pixels, light and dark (`dev/visual/review.shots.mjs`). The job
+# fails when the page scrolls sideways, a card leaves the window or a point is not under its line;
+# the pictures are kept as the `review-shots` artifact either way.
+#
+# Read-only, no secrets, and not pull_request_target: a fork's pull request runs its own code with a
+# read-only token.
+name: visual
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  review-shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      # The protocol is a git dependency; a runner has no SSH key.
+      - name: Fetch GitHub dependencies over https
+        run: |
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          git config --global --add url."https://github.com/".insteadOf "git@github.com:"
+
+      - run: bun install --frozen-lockfile
+
+      - run: node node_modules/playwright-core/cli.js install --with-deps chromium
+
+      - run: node dev/visual/review.shots.mjs
+        env:
+          SHOTS_DIR: ${{ runner.temp }}/review-shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-shots
+          path: ${{ runner.temp }}/review-shots
+          if-no-files-found: error

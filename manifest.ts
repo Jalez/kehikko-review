@@ -14,24 +14,24 @@ import { ID } from './id.ts'
 
 /** "How to use" (protocol 2.52.0). Each string one line of plain text. */
 export const HELP = {
-  summary: 'The review of the picked pull or merge request as one document: verdict, summary, points on exact lines, evidence and replies. Only you send it.',
+  summary: 'The review of the picked pull or merge request: verdict, summary and Send at the top, then the diff with every point under its line. Only you send it.',
   sections: [
     {
       title: 'What it shows',
       points: [
         'The review of ONE change: the first pull or merge request picked on the kehikko, with a row of buttons when several are picked.',
-        'Top to bottom: the verdict and summary, with a review run’s proposal beside them; the points, each on exact lines with the quoted code, its words, severity and evidence; the evidence kept beside the review; and replies, on a change you wrote.',
-        'Each point says who wrote it and where it stands: draft, kept, sent or resolved.',
+        'Top to bottom: the verdict and summary, with a review run’s proposal beside them, and Send review; then the change’s diff, with each point under the line it is on; points that no longer match a line, folded; the evidence kept beside the review; and replies, on a change you wrote.',
+        'Each point says who wrote it and where it stands: draft, approved, sent or resolved.',
         'Before / after, in the View switch, pairs the pictures posted in the change’s description and comments.',
-        'Review draws no diff: press a point’s code reference and a file viewer, if one is on the kehikko, opens the file there while a diff viewer scrolls to it.',
+        'Press a point’s code reference and a file viewer, if one is on the kehikko, opens the file there.',
       ],
     },
     {
       title: 'How to use it',
       points: [
         'Pick a pull or merge request in any module that lists them.',
-        'Press New point…, or point at a line in a file or diff viewer and ask for a comment there.',
-        'Keep an agent’s draft point you agree with, or edit or remove it. Once kept or edited it is yours.',
+        'Press a line number in the diff to write a point there; shift-press a second for a range. Asking for a comment at a line in another module opens the same box.',
+        'Approve an agent’s draft point you agree with, or edit or remove it. Once approved or edited it is yours.',
         'Set the verdict and summary, then press Send review…: it shows what will be posted, to which change and under which login. Post it sends; Not yet goes back.',
         'Mark a sent point resolved once its author dealt with it.',
         'Skills, typed in Claude Code: /review-pass for a careful review, /review-point for one point where you are pointing, /review-reply for replies on your own change.',
@@ -93,8 +93,8 @@ export const VERSION: string = pkg.version
  *   those of an epic with an imported state file, so there is nothing left for
  *   `live.get` to add here.
  * `location:set` (2.13.0): a point's code reference is a place in the change's code, and pressing
- * it says so to the kehikko (`location.set`, intent `show`), so a file viewer opens the file at that line and
- * a diff viewer scrolls there. Review no longer draws a diff of its own. It also reacts to `location`: when
+ * it says so to the kehikko (`location.set`, intent `show`), so a file viewer opens the file at that line. Review
+ * draws the change's diff itself, with every point under its line. It also reacts to `location`: when
  * somebody asks for a comment at a place (intent `comment`), the page opens a new point there.
  *
  * `state:keep` (2.51.0): the host keeps one value per container — this module on this kehikko —

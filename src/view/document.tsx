@@ -1,36 +1,40 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import type { PatchHandle } from '@/diff/patch'
 import type { Confirmed } from '@/wire/api'
 
 import { personMaySend, proposalBody } from '../../review/draft.ts'
 import type { Report } from '../../review/send.ts'
-import { MAX_SUMMARY, short, type Comment, type Draft, type Proposal, type Verdict } from '../../review/shape.ts'
+import { MAX_SUMMARY, short, type Comment, type Draft, type Proof, type Proposal, type Verdict } from '../../review/shape.ts'
 
-import { Composer, PointCard, SMALL } from './comment.tsx'
+import { PointCard, SMALL } from './comment.tsx'
 import { EvidenceList, type EvidenceAccess } from './evidence.tsx'
 import { useHolding } from './holding.ts'
 import { Replies } from './replies.tsx'
-import { codeLabel, placeLabel, type Place } from './where.ts'
+import { ReviewDiff } from './review-diff.tsx'
+import { codeLabel, type Place } from './where.ts'
 
 /**
- * The review, as one document: what a person reads top to bottom and sends once.
+ * The review, as one container: what a person reads top to bottom and sends once.
  *
- * 1. **Verdict and summary**, with a review run's proposal beside them ("To get this approved:").
- * 2. **Points**, each a card with its code reference — pressing it points the file and diff viewers at those
- *    lines — its severity, the evidence attached to it, the challenge and the ruling, and Edit,
- *    Keep and Remove. A new point opens here when somebody asks for a comment at a place.
+ * 1. **Verdict and summary**, with a review run's proposal beside them ("To get this approved:"),
+ *    then **Send review**: two presses, the first showing exactly what would be posted.
+ * 2. **The diff**, every file of the change, with each point under the line it is on, as a tracker
+ *    shows it: an agent's with Approve, Edit and Remove, the person's own with Edit and Remove, a
+ *    sent one with Mark resolved. A line number pressed (shift-pressed for a range) opens a new
+ *    point there. Points not on a line of this diff are folded after it, each with the reason.
  * 3. **Evidence**: screenshots, run logs and test output kept beside the review.
  * 4. **Replies**, on a change the person authored.
- * 5. **Send**: two presses, the first showing exactly what would be posted.
  *
  * The file behind it is `.kehikot/review/<key>.md`; this page is how a person reads and changes it.
  *
  * ## Only what the person decided is sent
  *
- * An agent's point is a draft until the person keeps it (Keep, or by editing its words). The send
- * posts the person's own points and the ones they kept, and says how many agent points stay behind.
+ * An agent's point is a draft until the person approves it (Approve, or by editing its words). The
+ * send posts the person's own points and the ones they approved, and says how many agent points
+ * stay behind.
  * The ids, verdict and summary shown are sent along and the server refuses if the review has changed
  * since (`send` in doors.ts), so what was read is what goes out.
  */
@@ -38,6 +42,9 @@ import { codeLabel, placeLabel, type Place } from './where.ts'
 const VERDICT_WORD: Record<Verdict, string> = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' }
 
 const say = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/** The diff the points are drawn in: being read, failed (in the tracker's words), or held. */
+export type DiffState = { at: 'loading' } | { at: 'error'; error: string } | { at: 'ok'; value: PatchHandle }
 
 export interface DocumentActions {
   onLocate(comment: Comment): Promise<string | null>
@@ -67,6 +74,8 @@ export function ReviewDocument({
   refName,
   login,
   access,
+  diff,
+  onDiffAgain,
   asked,
   onAsked,
   actions,
@@ -81,6 +90,9 @@ export function ReviewDocument({
   /** Whose login it would go out under, when known. */
   login: string | null
   access: EvidenceAccess
+  /** The diff of the whole change at `head`. */
+  diff: DiffState
+  onDiffAgain(): void
   /** A place somebody asked for a comment at (`context.location`, intent `comment`). */
   asked: Place | null
   /** The new point at `asked` was saved or cancelled. */
@@ -108,16 +120,14 @@ export function ReviewDocument({
   const [sending, setSending] = useState(false)
   const [report, setReport] = useState<Report | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [located, setLocated] = useState<{ id: string; said: string } | null>(null)
 
   const waiting = draft.comments.filter((c) => !c.sent)
-  const gone = draft.comments.filter((c) => c.sent)
   const sendable = draft.comments.filter(personMaySend)
   const notKept = waiting.length - sendable.length
   const cli = tracker === 'GitHub' ? 'gh' : 'glab'
   const labels = new Map(draft.comments.map((c) => [c.id, codeLabel(c)]))
 
-  const staleness = (comment: Comment): string | null => {
+  const staleness = (comment: Comment, head: string, commits: readonly string[]): string | null => {
     if (comment.sent) return null
     if (comment.view === 'all' && comment.commit !== head) {
       return `Written against ${short(comment.commit)}, an older head: the change has been pushed to since. It is not moved; it will be sent against the commit it was written on.`
@@ -166,28 +176,33 @@ export function ReviewDocument({
       .finally(() => setSending(false))
   }
 
-  const locate = (comment: Comment) => {
-    setLocated(null)
-    void actions.onLocate(comment).then((said) => setLocated(said ? { id: comment.id, said } : null))
-  }
-
   const byAgent = confirming ? sendable.filter((c) => confirming.ids.includes(c.id) && c.by === 'agent').length : 0
   const nothing = !sendable.length && !summary.trim() && (!draft.verdict || draft.verdict === 'comment')
-  const card = (comment: Comment) => (
-    <li key={comment.id} className="min-w-0">
+
+  /*
+   * One point's card, drawn by the file it sits in. The same function for the life of the review
+   * (what it calls is read through refs at the press), so a file whose points did not change is not
+   * drawn again because something else on the page did.
+   */
+  const now = useRef({ actions, access, head, commits })
+  now.current = { actions, access, head, commits }
+  const renderCard = useCallback((comment: Comment, proofs: Proof[], why: string | null): ReactNode => {
+    const { access: files, head: at, commits: listed } = now.current
+    return (
       <PointCard
         comment={comment}
-        stale={staleness(comment)}
-        located={located?.id === comment.id ? located.said : null}
-        evidence={<EvidenceList proofs={draft.evidence.filter((p) => p.point === comment.id)} access={access} small />}
-        onLocate={() => locate(comment)}
-        onReword={actions.onReword}
-        onDrop={actions.onDrop}
-        onKeep={actions.onKeep}
-        onResolve={actions.onResolve}
+        stale={why ?? staleness(comment, at, listed)}
+        quoted={why !== null}
+        evidence={proofs.length ? <EvidenceList proofs={proofs} access={files} small /> : null}
+        onLocate={() => now.current.actions.onLocate(comment)}
+        onReword={(id, body) => now.current.actions.onReword(id, body)}
+        onDrop={(id) => now.current.actions.onDrop(id)}
+        onKeep={(id) => now.current.actions.onKeep(id)}
+        onResolve={(id, resolved) => now.current.actions.onResolve(id, resolved)}
       />
-    </li>
-  )
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read through `now` at the press
+  }, [])
 
   return (
     <article className="flex min-w-0 flex-col gap-3 text-[0.7rem] leading-4" aria-label="The review">
@@ -257,52 +272,7 @@ export function ReviewDocument({
         ) : null}
       </section>
 
-      {/* ---- 2. points ---- */}
-      <section className="flex min-w-0 flex-col gap-1.5" aria-label="Points">
-        <h3 className="text-[0.75rem] font-semibold">
-          Points
-          <span className="font-normal text-muted-foreground">
-            {' '}
-            — {waiting.length} draft{waiting.length === 1 ? '' : 's'}
-            {gone.length ? `, ${gone.length} sent` : ''}
-          </span>
-        </h3>
-        <NewPoint asked={asked} onAsked={onAsked} onAdd={actions.onAddPoint} />
-        {waiting.length ? (
-          <ul className="flex min-w-0 flex-col gap-1.5">{waiting.map(card)}</ul>
-        ) : (
-          <p className="text-muted-foreground">
-            No draft points. Point at a line in a module that shows the code and ask for a comment there, press New point, or run /review-pass in Claude Code.
-          </p>
-        )}
-        {gone.length ? (
-          <details className="min-w-0" open={gone.some((c) => !c.resolved)}>
-            <summary className="cursor-pointer text-muted-foreground">
-              {gone.length} sent {gone.length === 1 ? 'point' : 'points'}
-              {gone.some((c) => c.resolved) ? `, ${gone.filter((c) => c.resolved).length} resolved` : ''}
-            </summary>
-            <ul className="flex min-w-0 flex-col gap-1.5 pt-1">{gone.map(card)}</ul>
-          </details>
-        ) : null}
-      </section>
-
-      {/* ---- 3. evidence ---- */}
-      <section className="flex min-w-0 flex-col gap-1.5" aria-label="Evidence">
-        <h3 className="text-[0.75rem] font-semibold">
-          Evidence
-          <span className="font-normal text-muted-foreground"> — screenshots, run logs and test output</span>
-        </h3>
-        {draft.evidence.length ? (
-          <EvidenceList proofs={draft.evidence} access={access} onDrop={actions.onDropEvidence} points={labels} />
-        ) : (
-          <p className="text-muted-foreground">None yet. An agent keeps it here with add_evidence.</p>
-        )}
-      </section>
-
-      {/* ---- 4. replies ---- */}
-      <Replies replies={draft.replies} tracker={tracker} onReword={actions.onReplyReword} onDrop={actions.onReplyDrop} onSend={actions.onReplySend} />
-
-      {/* ---- 5. send ---- */}
+      {/* ---- 1b. send: right under the verdict and summary it posts ---- */}
       <section className="flex min-w-0 flex-col gap-1.5 rounded-md border bg-card p-2" aria-label="Send">
         {confirming ? (
           <div className="flex flex-col gap-1 rounded-md border border-ring bg-background p-2" data-testid="confirm">
@@ -320,11 +290,11 @@ export function ReviewDocument({
               </li>
               <li>
                 {confirming.ids.length} {confirming.ids.length === 1 ? 'point' : 'points'}
-                {byAgent ? `, ${byAgent} of them drafted by an agent and kept by you, posted under your name` : ''}.
+                {byAgent ? `, ${byAgent} of them drafted by an agent and approved by you, posted under your name` : ''}.
               </li>
               {notKept ? (
                 <li>
-                  {notKept} agent {notKept === 1 ? 'point you have not kept stays' : 'points you have not kept stay'} here as {notKept === 1 ? 'a draft' : 'drafts'}, unsent.
+                  {notKept} agent {notKept === 1 ? 'point you have not approved stays' : 'points you have not approved stay'} here as {notKept === 1 ? 'a draft' : 'drafts'}, unsent.
                 </li>
               ) : null}
               <li>{confirming.summary.trim() ? `A summary of ${confirming.summary.trim().length} characters.` : 'No summary.'}</li>
@@ -350,7 +320,7 @@ export function ReviewDocument({
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="min-w-0 text-muted-foreground">
-              Only you send. Nothing is posted until you confirm{notKept ? `; ${notKept} agent ${notKept === 1 ? 'point is' : 'points are'} not kept yet` : ''}.
+              Only you send. Nothing is posted until you confirm{notKept ? `; ${notKept} agent ${notKept === 1 ? 'point is' : 'points are'} not approved yet` : ''}.
             </span>
             <Button type="button" size="sm" className={SMALL} onClick={begin} disabled={nothing || sending}>
               Send review…
@@ -379,77 +349,72 @@ export function ReviewDocument({
           </div>
         ) : null}
       </section>
-    </article>
-  )
-}
-
-/**
- * A new point: at the place somebody asked for one ("New point at src/app.ts:42"), or at a file and
- * lines the person types. The words are held as they are typed, under the place, so a reload of the
- * page finds them; the server checks the place against the change's real diff when it is saved.
- */
-function NewPoint({ asked, onAsked, onAdd }: { asked: Place | null; onAsked(): void; onAdd(place: Place, body: string): Promise<void> }) {
-  const [typing, setTyping] = useState(false)
-  const [chosen, setChosen] = useState<Place | null>(null)
-  const [path, setPath] = useState('')
-  const [lines, setLines] = useState('')
-  const [side, setSide] = useState<'new' | 'old'>('new')
-  const typed = parseLines(path, lines, side)
-  const place = asked ?? chosen
-  const target = (p: Place) => `new:${p.side}:${p.start}:${p.line}:${p.path}`
-
-  if (place) {
-    return (
-      <div className="min-w-0 rounded-md border" data-testid="new-point" data-place={placeLabel(place)}>
-        <Composer
-          key={target(place)}
-          label={`New point at ${placeLabel(place)}`}
-          saveLabel="Add to review"
-          held={{ target: target(place), aim: `a new point at ${placeLabel(place)}` }}
-          onCancel={() => {
-            setChosen(null)
-            setTyping(false)
-            if (asked) onAsked()
-          }}
-          onSave={(body) =>
-            onAdd(place, body).then(() => {
-              setChosen(null)
-              setTyping(false)
-              setLines('')
-              if (asked) onAsked()
-            })
-          }
+      {/* ---- 2. the diff, with the points under their lines ---- */}
+      {diff.at === 'ok' ? (
+        <ReviewDiff
+          handle={diff.value}
+          head={head}
+          comments={draft.comments}
+          proofs={draft.evidence}
+          canWrite
+          asked={asked}
+          onAsked={onAsked}
+          onAdd={actions.onAddPoint}
+          renderCard={renderCard}
         />
-      </div>
-    )
-  }
+      ) : (
+        <section className="flex min-w-0 flex-col gap-1.5" aria-label="Points">
+          {diff.at === 'loading' ? (
+            <p className="text-muted-foreground">Reading the diff…</p>
+          ) : (
+            <div className="flex flex-col gap-1">
+              <p role="alert" className="rounded-md border border-del-mark/50 bg-del px-2 py-1 font-mono">
+                {diff.error}
+              </p>
+              <p>
+                <Button type="button" variant="link" size="sm" className="h-auto p-0 text-[0.7rem]" onClick={onDiffAgain}>
+                  Read the diff again
+                </Button>
+              </p>
+            </div>
+          )}
+          {/* Without the diff there are no lines to put them on: every point is still here, as a list. */}
+          {draft.comments.length ? (
+            <ul className="flex min-w-0 flex-col gap-1.5">
+              {draft.comments.map((comment) => (
+                <li key={comment.id} className="min-w-0">
+                  {renderCard(
+                    comment,
+                    draft.evidence.filter((p) => p.point === comment.id),
+                    staleness(comment, head, commits),
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      )}
 
-  if (!typing) {
-    return (
-      <p>
-        <Button type="button" variant="outline" size="sm" className={SMALL} onClick={() => setTyping(true)}>
-          New point…
-        </Button>
-      </p>
-    )
-  }
-  const field = 'min-w-0 rounded-md border bg-background px-1.5 py-0.5 font-mono text-[0.7rem] outline-none focus-visible:ring-2 focus-visible:ring-ring'
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1 rounded-md border bg-card p-1.5" data-testid="new-point-where">
-      <input aria-label="File" placeholder="src/file.ts" className={cn(field, 'flex-1')} value={path} onChange={(e) => setPath(e.target.value)} />
-      <input aria-label="Lines" placeholder="42 or 40-42" className={cn(field, 'w-20')} value={lines} onChange={(e) => setLines(e.target.value)} />
-      <select aria-label="Side" className={field} value={side} onChange={(e) => setSide(e.target.value === 'old' ? 'old' : 'new')}>
-        <option value="new">new</option>
-        <option value="old">removed</option>
-      </select>
-      <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => setTyping(false)}>
-        Cancel
-      </Button>
-      <Button type="button" size="sm" className={SMALL} disabled={!typed} onClick={() => setChosen(typed)}>
-        Write the point
-      </Button>
-      <span className="w-full text-muted-foreground">Lines of the whole change at its head, as the modules that show code number them.</span>
-    </div>
+      {/* ---- 3. evidence ---- */}
+      {draft.evidence.length ? (
+        <details className="min-w-0" aria-label="Evidence">
+          <summary className="cursor-pointer text-[0.75rem] font-semibold">
+            Evidence
+            <span className="font-normal text-muted-foreground">
+              {' '}
+              — {draft.evidence.length} {draft.evidence.length === 1 ? 'screenshot, log or test output' : 'screenshots, logs and test outputs'}
+            </span>
+          </summary>
+          <div className="pt-1">
+            <EvidenceList proofs={draft.evidence} access={access} onDrop={actions.onDropEvidence} points={labels} />
+          </div>
+        </details>
+      ) : null}
+
+      {/* ---- 4. replies ---- */}
+      <Replies replies={draft.replies} tracker={tracker} onReword={actions.onReplyReword} onDrop={actions.onReplyDrop} onSend={actions.onReplySend} />
+
+    </article>
   )
 }
 
