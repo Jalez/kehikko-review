@@ -163,10 +163,12 @@ export function ReviewDiff({
         </span>
         <span className="rounded-sm bg-add px-1 text-add-mark">+{added}</span>
         <span className="rounded-sm bg-del px-1 text-del-mark">−{removed}</span>
-        <span>
-          · {drafts} draft {drafts === 1 ? 'point' : 'points'}
-          {sent ? `, ${sent} sent` : ''}
-        </span>
+        {canWrite ? (
+          <span>
+            · {drafts} draft {drafts === 1 ? 'point' : 'points'}
+            {sent ? `, ${sent} sent` : ''}
+          </span>
+        ) : null}
       </p>
       {canWrite ? (
         <p className="text-[0.7rem] leading-4 text-muted-foreground">Press a line number to write a point there; shift-press a second for a range.</p>
