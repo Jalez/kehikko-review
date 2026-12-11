@@ -565,8 +565,11 @@ when one does not load, the view says so.
   to or the page is opened again. A GitLab thread written against an older
   head is listed apart rather than placed, because GitLab's position is
   counted at that head.
-- The first 100 commits of a change, and the first 100 review comments,
-  discussions and conversation comments. An agent can still write a point in
+- Every list the forge answers in pages — commits, review comments, reviews,
+  discussions, conversation comments, a GitLab commit's files, GitHub's
+  review threads (GraphQL, by cursor) — is read page by page, 100 at a time,
+  up to 2,000 items (`forge/pages.ts`); past that a list says it may not be
+  whole. An agent can still write a point in
   one commit's own diff (`add_comment` with `commit`); the page writes points on
   the whole change.
 - The page's focus (`read_focus`) is in memory: after a restart it is empty until
@@ -587,7 +590,7 @@ when one does not load, the view says so.
   decision.
 - Reviewer states on GitLab are "asked" or "approved": its REST answer does not
   say "changes requested".
-- The Before / after view reads the first 100 comments, lists at most 60
+- The Before / after view reads up to 2,000 comments, lists at most 60
   pictures, and pairs by words; an image no words label is shown unpaired.
 
 ## How it is tested
