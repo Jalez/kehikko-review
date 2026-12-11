@@ -4,6 +4,7 @@ import { post } from '../review/send.ts'
 
 import type { Target } from './locate.ts'
 import { ghApi, glabApi, notesCommand, reviewsCommand, type Read } from './read.ts'
+import { MAX_ITEMS, MAX_PAGES, everyPage } from './pages.ts'
 import type { Ran, Run, Runner } from './run.ts'
 
 /**
@@ -72,7 +73,8 @@ const noteOf = (id: unknown, author: unknown, body: unknown, at: unknown, url?: 
 }
 const numbers = (...values: unknown[]): number[] => [...new Set(values.filter((v): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0))]
 
-export const MAX_THREADS = 100
+/** Every thread a paged read can hold (`pages.ts`): a busy change has hundreds, system notes included. */
+export const MAX_THREADS = MAX_ITEMS
 const PAGE = 100
 const JSON_BYTES = 4_000_000
 const MAX_PERSON = 100
@@ -102,7 +104,7 @@ export function readGithubInline(answer: string): Read<Thread[]> {
   const body = parse(answer)
   if (!Array.isArray(body)) return { ok: false, error: NOT_JSON }
   const threads = new Map<string, Thread>()
-  for (const raw of body.slice(0, PAGE)) {
+  for (const raw of body.slice(0, MAX_ITEMS)) {
     const one = record(raw)
     if (!one || typeof one.id !== 'number' || typeof one.body !== 'string') continue
     const root = typeof one.in_reply_to_id === 'number' ? one.in_reply_to_id : one.id
@@ -134,7 +136,7 @@ export function readGithubConversation(reviews: string, comments: string): Read<
   const b = parse(comments)
   if (!Array.isArray(a) || !Array.isArray(b)) return { ok: false, error: NOT_JSON }
   const notes: ThreadNote[] = []
-  for (const raw of [...a, ...b].slice(0, PAGE * 2)) {
+  for (const raw of [...a, ...b].slice(0, MAX_ITEMS * 2)) {
     const one = record(raw)
     if (!one || typeof one.body !== 'string' || !one.body.trim()) continue
     notes.push(noteOf(one.id, record(one.user)?.login, one.body, one.submitted_at ?? one.created_at, one.html_url))
@@ -148,7 +150,7 @@ export function readGitlabDiscussions(answer: string): Read<Thread[]> {
   const body = parse(answer)
   if (!Array.isArray(body)) return { ok: false, error: NOT_JSON }
   const threads: Thread[] = []
-  for (const raw of body.slice(0, PAGE)) {
+  for (const raw of body.slice(0, MAX_ITEMS)) {
     const one = record(raw)
     const id = `gl-discussion:${text(one?.id, 64)}`
     if (!one || !THREAD.test(id) || !Array.isArray(one.notes)) continue
@@ -185,12 +187,40 @@ export function readGitlabDiscussions(answer: string): Read<Thread[]> {
  * written into the query.
  */
 export const RESOLVED_QUERY =
-  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { isResolved isOutdated comments(first: 1) { nodes { databaseId } } } } } } }'
+  'query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated comments(first: 1) { nodes { databaseId } } } } } } }'
 
-export function resolvedCommand(target: Target): Run | null {
+/** The query for one page of review threads: the first, or the one after `after` (the previous page's `endCursor`). */
+export function resolvedCommand(target: Target, after?: string): Run | null {
   const [owner, name] = target.repo.split('/')
   if (!owner || !name || target.forge !== 'github') return null
-  return ghApi('graphql', ['-f', `query=${RESOLVED_QUERY}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `number=${target.number}`])
+  return ghApi('graphql', [
+    '-f', `query=${RESOLVED_QUERY}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `number=${target.number}`,
+    /* `-f`: a cursor is a string, never read as a number or a file. */
+    ...(after ? ['-f', `after=${after}`] : []),
+  ])
+}
+
+/** Where the next page of review threads starts, or null when this was the last. */
+export function nextCursor(answer: string): string | null {
+  const info = record(record(record(record(record(record(parse(answer))?.data)?.repository)?.pullRequest)?.reviewThreads)?.pageInfo)
+  return info?.hasNextPage === true && typeof info.endCursor === 'string' && /^[A-Za-z0-9+/=_:-]{1,200}$/.test(info.endCursor) ? info.endCursor : null
+}
+
+/** Every page of review threads' states, following the cursor; a page that fails leaves the rest unsaid. */
+export async function readAllResolved(run: Runner, target: Target): Promise<Map<string, { resolved: boolean; outdated: boolean }>> {
+  const out = new Map<string, { resolved: boolean; outdated: boolean }>()
+  let after: string | undefined
+  for (let n = 0; n < MAX_PAGES; n += 1) {
+    const command = resolvedCommand(target, after)
+    if (!command) break
+    const ran = await run({ ...command, maxBytes: JSON_BYTES })
+    if (!ran.ok) break
+    for (const [id, state] of readResolved(ran.text)) out.set(id, state)
+    const next = nextCursor(ran.text)
+    if (!next) break
+    after = next
+  }
+  return out
 }
 
 /** Each GitHub thread's state, by its first comment's id. */
@@ -211,26 +241,25 @@ export function readResolved(answer: string): Map<string, { resolved: boolean; o
 
 /** Every thread on the change, as the forge has them now. */
 export async function threads(run: Runner, target: Target): Promise<Read<Thread[]>> {
+  /* Every page of every list (`pages.ts`): a thread on page five is as much the change's as one on page one. */
   if (target.forge === 'gitlab') {
-    const ran = await run({ ...inlineThreadsCommand(target), maxBytes: JSON_BYTES })
-    return ran.ok ? readGitlabDiscussions(ran.text) : failed(ran)
+    const got = await everyPage(run, inlineThreadsCommand(target), JSON_BYTES)
+    return got.ok ? readGitlabDiscussions(JSON.stringify(got.items)) : got
   }
-  const states = resolvedCommand(target)
-  const [inline, reviews, comments, resolved] = await Promise.all([
-    run({ ...inlineThreadsCommand(target), maxBytes: JSON_BYTES }),
-    run({ ...reviewsCommand(target), maxBytes: JSON_BYTES }),
-    run({ ...notesCommand(target), maxBytes: JSON_BYTES }),
-    states ? run({ ...states, maxBytes: JSON_BYTES }) : Promise.resolve(null),
+  const [inline, reviews, comments, state] = await Promise.all([
+    everyPage(run, inlineThreadsCommand(target), JSON_BYTES),
+    everyPage(run, reviewsCommand(target), JSON_BYTES),
+    everyPage(run, notesCommand(target), JSON_BYTES),
+    /* A GraphQL read that failed leaves every thread's resolved state unsaid, not the threads unread. */
+    readAllResolved(run, target),
   ])
-  if (!inline.ok) return failed(inline)
-  if (!reviews.ok) return failed(reviews)
-  if (!comments.ok) return failed(comments)
-  const found = readGithubInline(inline.text)
+  if (!inline.ok) return inline
+  if (!reviews.ok) return reviews
+  if (!comments.ok) return comments
+  const found = readGithubInline(JSON.stringify(inline.items))
   if (!found.ok) return found
-  const conversation = readGithubConversation(reviews.text, comments.text)
+  const conversation = readGithubConversation(JSON.stringify(reviews.items), JSON.stringify(comments.items))
   if (!conversation.ok) return conversation
-  /* A GraphQL read that failed leaves every thread's resolved state unsaid, not the threads unread. */
-  const state = resolved?.ok ? readResolved(resolved.text) : new Map<string, { resolved: boolean; outdated: boolean }>()
   const inlineThreads = found.value.map((thread) => {
     const known = state.get(thread.id.slice('gh-comment:'.length))
     if (!known) return thread

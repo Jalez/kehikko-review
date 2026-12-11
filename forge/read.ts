@@ -1,6 +1,7 @@
 import { LIMITS, type TrackerReviewer } from 'kehikot-module-protocol'
 
 import type { Target } from './locate.ts'
+import { MAX_ITEMS, everyPage } from './pages.ts'
 import type { Ran, Run, Runner } from './run.ts'
 
 /**
@@ -337,7 +338,7 @@ export function readPeople(target: Target, described: Described, answer: string)
     const reviewers: TrackerReviewer[] = described.requested.map((p) => ({ ...p, state: 'requested' as const }))
     const decided = new Map<string, TrackerReviewer['state']>()
     const order: string[] = []
-    for (const raw of body.slice(0, 300)) {
+    for (const raw of body.slice(0, MAX_ITEMS)) {
       const one = record(raw)
       const login = text(record(one?.user)?.login, MAX_PERSON)
       if (!login || login === described.author || one?.state === 'PENDING') continue
@@ -378,7 +379,7 @@ export function readNotes(target: Target, answer: string): Read<Note[]> {
   const body = parse(answer)
   if (!Array.isArray(body)) return { ok: false, error: NOT_JSON }
   const out: Note[] = []
-  for (const raw of body.slice(0, MAX_NOTES)) {
+  for (const raw of body.slice(0, MAX_ITEMS)) {
     const one = record(raw)
     if (!one || typeof one.body !== 'string' || one.system === true) continue
     const author = target.forge === 'github' ? text(record(one.user)?.login, MAX_PERSON) : text(record(one.author)?.username, MAX_PERSON)
@@ -395,7 +396,7 @@ export function readCommits(target: Target, answer: string): Read<Commits> {
   const body = parse(answer)
   if (!Array.isArray(body)) return { ok: false, error: NOT_JSON }
   const commits: Commit[] = []
-  for (const raw of body.slice(0, MAX_COMMITS)) {
+  for (const raw of body.slice(0, MAX_ITEMS)) {
     const one = record(raw)
     if (!one) continue
     if (target.forge === 'github') {
@@ -426,7 +427,7 @@ export function readCommits(target: Target, answer: string): Read<Commits> {
      request's newest first. Oldest first is the order the commits were written
      in, which is the order somebody reviewing commit by commit reads them. */
   if (target.forge === 'gitlab') commits.reverse()
-  return { ok: true, value: { commits, more: body.length >= MAX_COMMITS } }
+  return { ok: true, value: { commits, more: body.length >= MAX_ITEMS } }
 }
 
 /**
@@ -491,19 +492,28 @@ export async function describe(run: Runner, target: Target): Promise<Read<Descri
   return ran.ok ? readDescribed(target, ran.text) : failed(ran)
 }
 
+/* Lists are read page by page (`pages.ts`): the first page is the command as built, and more are asked while pages come back full. */
+
 export async function commits(run: Runner, target: Target): Promise<Read<Commits>> {
-  const ran = await run({ ...commitsCommand(target), maxBytes: JSON_BYTES })
-  return ran.ok ? readCommits(target, ran.text) : failed(ran)
+  const got = await everyPage(run, commitsCommand(target), JSON_BYTES)
+  if (!got.ok) return got
+  const read = readCommits(target, JSON.stringify(got.items))
+  return read.ok ? { ok: true, value: { ...read.value, more: read.value.more || got.more } } : read
 }
 
 export async function people(run: Runner, target: Target, described: Described): Promise<Read<People>> {
+  /* GitHub's reviews are a list; GitLab's approvals are one record. */
+  if (target.forge === 'github') {
+    const got = await everyPage(run, reviewsCommand(target), JSON_BYTES)
+    return got.ok ? readPeople(target, described, JSON.stringify(got.items)) : got
+  }
   const ran = await run({ ...reviewsCommand(target), maxBytes: JSON_BYTES })
   return ran.ok ? readPeople(target, described, ran.text) : failed(ran)
 }
 
 export async function notes(run: Runner, target: Target): Promise<Read<Note[]>> {
-  const ran = await run({ ...notesCommand(target), maxBytes: JSON_BYTES })
-  return ran.ok ? readNotes(target, ran.text) : failed(ran)
+  const got = await everyPage(run, notesCommand(target), JSON_BYTES)
+  return got.ok ? readNotes(target, JSON.stringify(got.items)) : got
 }
 
 /**
@@ -552,18 +562,19 @@ export async function diff(run: Runner, target: Target, range: Range): Promise<R
   const had = cache.get(key)
   if (had) return { ok: true, value: { ...had, from: 'cache' } }
 
-  const ran = await run(command)
-  if (!ran.ok) return failed(ran)
-
   let patch: Patch
   if (target.forge === 'gitlab' && range.view === 'commit') {
-    if (ran.truncated) {
-      return { ok: false, error: 'GitLab’s answer for that commit was larger than this app reads into memory, and half a JSON document cannot be drawn as half a diff.' }
+    /* A commit's files, a page of them at a time. */
+    const got = await everyPage(run, command, JSON_BYTES)
+    if (!got.ok) {
+      return { ok: false, error: /not JSON|not a list/.test(got.error) ? 'GitLab’s answer for that commit was larger than this app reads into memory, and half a JSON document cannot be drawn as half a diff.' : got.error }
     }
-    const made = assemblePatch(ran.text)
+    const made = assemblePatch(JSON.stringify(got.items))
     if (!made.ok) return made
-    patch = { text: made.value.text, truncated: made.value.files >= GITLAB_COMMIT_FILES, view: range.view, sha: range.sha, from: 'cli' }
+    patch = { text: made.value.text, truncated: got.more, view: range.view, sha: range.sha, from: 'cli' }
   } else {
+    const ran = await run(command)
+    if (!ran.ok) return failed(ran)
     patch = { text: ran.text, truncated: ran.truncated, view: range.view, sha: range.sha, from: 'cli' }
   }
 

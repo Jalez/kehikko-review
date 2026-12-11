@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from 'bun:test'
 
 import { locate, type Target } from '../forge/locate.ts'
 import { assemblePatch, commits, commitsCommand, describe as describeChange, describeCommand, diff, diffCommand, forget, login } from '../forge/read.ts'
+import { MAX_ITEMS } from '../forge/pages.ts'
 import { failureText, statusOf } from '../forge/run.ts'
 import { parseDiff } from '../src/diff/parse.ts'
 
@@ -110,10 +111,11 @@ describe('reading a change', () => {
     expect(fromGithub.ok && fromGithub.value.commits.map((c) => c.author)).toEqual(['Jalez', 'Jaakko'])
   })
 
-  test('a full page of commits is flagged as possibly not all of them', async () => {
+  test('commits past every page this app reads are flagged as possibly not all of them', async () => {
+    /* Every page full: the read stops at its last page and says there may be more. */
     const page = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ sha: i.toString(16).padStart(40, '0'), commit: { message: `c${i}` }, parents: [] })))
     const got = await commits(fake(() => page).run, gh)
-    expect(got.ok && got.value.commits).toHaveLength(100)
+    expect(got.ok && got.value.commits).toHaveLength(MAX_ITEMS)
     expect(got.ok && got.value.more).toBe(true)
   })
 

@@ -206,7 +206,7 @@ function resolveCommit(commits: readonly Commit[], given: string, more: boolean)
   if (matches.length > 1) return { ok: false, error: `"${given}" matches ${matches.length} commits of this change. Give more of the id.` }
   return {
     ok: false,
-    error: `${short(given)} is not one of this change’s commits${more ? ' that this app lists (it reads the first 100)' : ''}. Its commits are: ${commits.map((c) => short(c.sha)).join(', ') || 'none'}.`,
+    error: `${short(given)} is not one of this change’s commits${more ? ' that this app lists (it reads the first 2,000)' : ''}. Its commits are: ${commits.map((c) => short(c.sha)).join(', ') || 'none'}.`,
   }
 }
 
