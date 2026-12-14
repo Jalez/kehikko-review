@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { projectKey } from 'kehikot-module-protocol'
 import { probeServer } from 'kehikot-module-protocol/client'
 import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
+import { headerFallbackShows } from 'kehikot-module-protocol/client/header-fallback'
 
 import { current, type Seen } from '@/live/changes'
 import { useChanges } from '@/live/use-changes'
@@ -144,7 +145,7 @@ export function Screen({ host, api = realApi }: { host: Host; api?: Api }) {
           projectId={host.projectId}
           api={api}
           round={round}
-          chrome={{ header: host.header, footer: host.drawsFooter === true ? host.footer : undefined, presses: host.presses, drawn: host.where === 'hosted' && Boolean(host.pressed), changes, onChange: setPicked, keeps }}
+          chrome={{ header: host.header, footer: host.drawsFooter === true ? host.footer : undefined, presses: host.presses, drawn: !headerFallbackShows(host), changes, onChange: setPicked, keeps }}
           location={host.location ?? null}
           onDrawn={onDrawn}
           {...(host.locate ? { locate: host.locate } : {})}

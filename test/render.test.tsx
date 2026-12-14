@@ -84,7 +84,7 @@ function host(over: Partial<Host> = {}, answer: unknown = reading({ rows: [row('
       declared.push(items)
     },
     presses: pressing,
-    pressed: true,
+    headerPressed: true,
     ...over,
   }
 }
@@ -935,7 +935,7 @@ describe('this app’s own server: the ticket a write carries, and the cover whe
     document.getElementById('ticket')?.remove()
   })
 
-  test('a write carries the page’s ticket in x-module-ticket; a read carries none', async () => {
+  test('a write carries the page’s ticket in x-module-ticket, and so does a read', async () => {
     island()
     const draft = emptyDraft(changeOf(target))
     reply = () => new Response(JSON.stringify({ ok: true, draft }), { status: 200 })
@@ -947,7 +947,8 @@ describe('this app’s own server: the ticket a write carries, and the cover whe
     expect((write?.init?.headers as Record<string, string>)['x-module-ticket']).toBe('the-ticket')
     expect(JSON.parse(String(write?.init?.body))).toMatchObject({ projectPath: '/p', url: GH_URL, path: 'src/one.ts', line: 11, body: 'why?' })
     expect(read?.url).toBe(`/api/draft?${new URLSearchParams({ projectPath: '/p', url: GH_URL })}`)
-    expect((read?.init?.headers as Record<string, string>)['x-module-ticket']).toBeUndefined()
+    /* A read carries it too, since protocol 2.152.0: a frame on its own name may get no cookie, so the ticket is how its reads are let in. */
+    expect((read?.init?.headers as Record<string, string>)['x-module-ticket']).toBe('the-ticket')
   })
 
   test('a refused write throws the server’s own sentence — at 409, and at 200 with ok: false', async () => {
@@ -1136,9 +1137,9 @@ describe('the header: what the host draws in the container’s own row', () => {
 
   test('the page’s own control is there until a host has pressed one, and not after', async () => {
     const made = fakeApi()
-    const { container, rerender } = render(<Screen host={host({ pressed: false })} api={made.api} />)
+    const { container, rerender } = render(<Screen host={host({ headerPressed: false })} api={made.api} />)
     await waitFor(() => expect(container.querySelector('[data-header-fallback]')).toBeTruthy())
-    rerender(<Screen host={host({ pressed: true })} api={made.api} />)
+    rerender(<Screen host={host({ headerPressed: true })} api={made.api} />)
     await waitFor(() => expect(container.querySelector('[data-header-fallback]')).toBeNull())
   })
 

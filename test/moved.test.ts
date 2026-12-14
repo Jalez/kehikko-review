@@ -98,7 +98,8 @@ describe('a project whose folder moved', () => {
     host.up = false
     const reply = await verdict(OLD)
     expect(reply?.status).toBe(400)
-    expect((reply?.body as { error: string }).error).toBe(DOOR_PROJECT_SAYS.notProject(OLD))
+    /* No host answering is said as that, not as the folder not being a project (protocol 2.167.0). */
+    expect((reply?.body as { error: string }).error).toBe(DOOR_PROJECT_SAYS.noHost(OLD))
     expect((await tool({ project: OLD })).isError).toBe(true)
     expect(existsSync(join(OLD, KEHIKOT_DIR))).toBe(false)
   })
