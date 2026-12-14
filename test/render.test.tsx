@@ -935,7 +935,7 @@ describe('this app’s own server: the ticket a write carries, and the cover whe
     document.getElementById('ticket')?.remove()
   })
 
-  test('a write carries the page’s ticket in x-module-ticket; a read carries none', async () => {
+  test('a write carries the page’s ticket in x-module-ticket, and so does a read', async () => {
     island()
     const draft = emptyDraft(changeOf(target))
     reply = () => new Response(JSON.stringify({ ok: true, draft }), { status: 200 })
@@ -947,7 +947,8 @@ describe('this app’s own server: the ticket a write carries, and the cover whe
     expect((write?.init?.headers as Record<string, string>)['x-module-ticket']).toBe('the-ticket')
     expect(JSON.parse(String(write?.init?.body))).toMatchObject({ projectPath: '/p', url: GH_URL, path: 'src/one.ts', line: 11, body: 'why?' })
     expect(read?.url).toBe(`/api/draft?${new URLSearchParams({ projectPath: '/p', url: GH_URL })}`)
-    expect((read?.init?.headers as Record<string, string>)['x-module-ticket']).toBeUndefined()
+    /* A read carries it too, since protocol 2.152.0: a frame on its own name may get no cookie, so the ticket is how its reads are let in. */
+    expect((read?.init?.headers as Record<string, string>)['x-module-ticket']).toBe('the-ticket')
   })
 
   test('a refused write throws the server’s own sentence — at 409, and at 200 with ok: false', async () => {
