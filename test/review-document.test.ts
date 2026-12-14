@@ -182,8 +182,13 @@ describe('evidence, kept beside the review', () => {
     writeFileSync(svg, '<svg onload="alert(1)"/>')
     const binary = join(scratch(), 'b.log')
     writeFileSync(binary, new Uint8Array([104, 0, 105]))
-    /* A file outside the project and the temporary folder: this repository's own manifest. */
-    const outside = join(import.meta.dir, '..', 'package.json')
+    /*
+     * A file outside the project and the temporary folder. Not this repository's own files: a
+     * checkout made under the temporary folder (an agent's worktree, a CI scratch dir) is inside it.
+     * Refused before it is read.
+     */
+    const outside = '/etc/hosts'
+    expect(existsSync(outside)).toBe(true)
     const cases: [Record<string, unknown>, string][] = [
       [{ kind: 'screenshot', path: svg }, 'PNG, JPEG, GIF or WebP'],
       [{ kind: 'log', path: binary }, 'NUL'],
