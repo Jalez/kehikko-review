@@ -1,11 +1,10 @@
-import { useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useMemo, useRef, type MutableRefObject } from 'react'
 
 import type { AddressOpenResult, CodeLocation, FooterItemInput, HeaderItemInput, LocationIntent, LocationSetResult, SharedLocation } from 'kehikot-module-protocol'
 
 import { useHost, type Host as ProtocolHost, type Where } from 'kehikot-module-protocol/client/react'
 
 import { ID } from '../../id.ts'
-import { headerDrawn, rememberHeaderDrawn } from '../header-fallback.tsx'
 
 /** One press on a header item: nothing or `true` for taken, a sentence for not taken, and why. */
 export type Press = (press: { item: string; value?: string | boolean }) => string | boolean | void
@@ -72,8 +71,9 @@ export interface Host {
   drawsFooter?: boolean | null
   /** Where the page puts what takes a press on one of them. */
   presses?: MutableRefObject<Press | null>
-  /** Whether a host has ever pressed one: such a host draws the header, and the page's own control is gone. */
-  pressed?: boolean
+  /** Whether the host said it draws the header (1.4.0), and whether it has pressed one: the protocol's rule reads both (`headerFallbackShows`). */
+  drawsHeader?: boolean | null
+  headerPressed?: boolean
   /** This container's kept view, as the host gave it (2.51.0): one key per field, read by `useKept`. */
   kept?: unknown
   /** The kept value as it stands now, a write that has not come back yet included. */
@@ -91,15 +91,10 @@ export interface Host {
 
 export function useKehikot(): Host {
   const presses = useRef<Press | null>(null)
-  const [pressed, setPressed] = useState(headerDrawn)
   const host = useHost(
     ID,
     {
-      onPress: (press) => {
-        rememberHeaderDrawn()
-        setPressed(true)
-        return presses.current ? presses.current(press) : 'There is no change open here to press on.'
-      },
+      onPress: (press) => (presses.current ? presses.current(press) : 'There is no change open here to press on.'),
     },
     /* The kept view (2.70.0) keeps the page's scroll only: `showing` is this module's own kept state
        (`useKept`), and `change` follows the selection, so neither is pressed back from a kept value. */
@@ -130,13 +125,14 @@ export function useKehikot(): Host {
       footer: host.footer,
       drawsFooter: host.where === 'hosted' ? host.drawsFooter : null,
       presses,
-      pressed,
+      drawsHeader: host.drawsHeader,
+      headerPressed: host.headerPressed,
       kept: host.kept,
       read: host.read,
       remember: host.remember,
       ready: host.ready,
       loading: host.loading,
     }),
-    [host.kept, host.read, host.remember, host.ready, host.loading, host.where, host.request, host.location, host.locate, handsAddresses, hostOpenAddress, host.header, host.footer, host.drawsFooter, pressed, host.project, host.projectPath, host.projectId, host.epic, host.theme, selection, trackerAt],
+    [host.kept, host.read, host.remember, host.ready, host.loading, host.where, host.request, host.location, host.locate, handsAddresses, hostOpenAddress, host.header, host.footer, host.drawsFooter, host.drawsHeader, host.headerPressed, host.project, host.projectPath, host.projectId, host.epic, host.theme, selection, trackerAt],
   )
 }

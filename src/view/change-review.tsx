@@ -5,7 +5,7 @@ import type { CodeLocation, HeaderItemInput, LocationIntent, LocationSetResult, 
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { HeaderFallback } from '@/header-fallback'
+import { HeaderFallback } from 'kehikot-module-protocol/client/header-fallback'
 import { footerOf } from '@/footer'
 import { DOCUMENT, SHOTS, headerOf } from '@/header'
 import type { Host } from '@/wire/use-kehikot'
@@ -71,6 +71,9 @@ function Failure({ error, onAgain }: { error: string; onAgain: () => void }) {
     </div>
   )
 }
+
+/* Whether the page draws its own header control is decided by the app (`chrome.drawn`, the protocol's rule): where it is asked for, it is drawn. */
+const DECIDED = { where: 'unhosted' } as const
 
 /** What a press on a code reference is told when it was not taken, in a sentence. Null when it was. */
 export function locatedSaid(result: LocationSetResult | null): string | null {
@@ -374,7 +377,7 @@ export function ChangeReview({
     <HoldingContext.Provider value={holding}>
       <section className="flex min-w-0 flex-col gap-2" data-ref={refName}>
         {/* No toolbar: View is the host's. This control is for a page no host draws it for. */}
-        {chrome && !chrome.drawn && change.at === 'ok' ? <HeaderFallback items={items} onPress={press} className="fixed top-1 right-1" /> : null}
+        {chrome && !chrome.drawn && change.at === 'ok' ? <HeaderFallback host={DECIDED} items={items} onPress={press} className="fixed top-1 right-1" /> : null}
         <header className="flex min-w-0 flex-col gap-1">
           <h2 className={`text-[0.75rem] leading-4 font-semibold${chrome && !chrome.drawn ? ' pr-6' : ''}`}>
             <span className="font-mono">{refName}</span>

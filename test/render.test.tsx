@@ -84,7 +84,7 @@ function host(over: Partial<Host> = {}, answer: unknown = reading({ rows: [row('
       declared.push(items)
     },
     presses: pressing,
-    pressed: true,
+    headerPressed: true,
     ...over,
   }
 }
@@ -1137,9 +1137,9 @@ describe('the header: what the host draws in the container’s own row', () => {
 
   test('the page’s own control is there until a host has pressed one, and not after', async () => {
     const made = fakeApi()
-    const { container, rerender } = render(<Screen host={host({ pressed: false })} api={made.api} />)
+    const { container, rerender } = render(<Screen host={host({ headerPressed: false })} api={made.api} />)
     await waitFor(() => expect(container.querySelector('[data-header-fallback]')).toBeTruthy())
-    rerender(<Screen host={host({ pressed: true })} api={made.api} />)
+    rerender(<Screen host={host({ headerPressed: true })} api={made.api} />)
     await waitFor(() => expect(container.querySelector('[data-header-fallback]')).toBeNull())
   })
 
