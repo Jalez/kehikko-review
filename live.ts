@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto'
 import { existsSync, realpathSync, watch, type FSWatcher } from 'node:fs'
 
-import { events, publish, watching } from 'kehikot-module-protocol/serve'
+import { events, publish, rootModuleSpace, watching } from 'kehikot-module-protocol/serve'
 
 import { locate } from './forge/locate.ts'
+import { ID } from './id.ts'
 import { keyOf } from './review/key.ts'
-import { ownFolder } from './store.ts'
 
 /**
  * Telling the page that a review changed, over one held stream: the page never asks on a clock
@@ -70,8 +70,10 @@ const watchers = new Map<string, FSWatcher>()
  */
 function watchReview(topic: string, projectPath: string, key: string): void {
   if (watchers.has(topic)) return
-  const own = ownFolder(rootOf(projectPath))
-  const folder = own.ok ? own.value.dir : null
+  /* This module's folder, as the store's `ownFolder` finds it (the protocol's `rootModuleSpace`), read here
+     directly: the store tells this file of every write (`changed`), so this file never imports the store. */
+  const at = rootModuleSpace(rootOf(projectPath), ID)
+  const folder = at !== null && !('refused' in at) ? at.dir : null
   if (!folder || !existsSync(folder)) return
   const names = new Set([`${key}.md`, `${key}.json`])
   try {
