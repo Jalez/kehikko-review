@@ -1,6 +1,6 @@
 {
   "name": "kehikko-review",
-  "version": "2.7.4",
+  "version": "2.7.5",
   "private": true,
   "type": "module",
   "description": "Review, a module a kehikko host frames. An app: its own store, its own page, its own port.",
@@ -21,7 +21,7 @@
     "@radix-ui/react-tooltip": "^1.2.16",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "kehikot-module-protocol": "git+https://github.com/Jalez/kehikko-protocol.git#v2.182.1",
+    "kehikot-module-protocol": "git+https://github.com/Jalez/kehikko-protocol.git#v2.183.0",
     "lucide-react": "^1.33.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
