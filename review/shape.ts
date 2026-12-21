@@ -342,3 +342,5 @@ export const spell = (change: Pick<ChangeRef, 'forge' | 'repo' | 'number'>): str
   `${change.repo}${change.forge === 'github' ? '#' : '!'}${change.number}`
 
 export const short = (sha: string): string => sha.slice(0, 8)
+
+export type Changed = { ok: true; draft: Draft } | { ok: false; error: string }
