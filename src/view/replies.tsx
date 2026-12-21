@@ -52,6 +52,48 @@ export function Replies({
 /** Whether an agent's reply still waits for the person's approval. */
 export const replyWaits = (reply: ReplyDraft): boolean => reply.by === 'agent' && !reply.sent && !reply.editedAt && !reply.kept
 
+function useReplyAction() {
+  const [armed, setArmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const act = (does: () => Promise<void>, after?: () => void) => {
+    setBusy(true)
+    setError(null)
+    does()
+      .then(() => after?.())
+      .catch((e: unknown) => setError(say(e)))
+      .finally(() => {
+        setBusy(false)
+        setArmed(false)
+      })
+  }
+  return { armed, setArmed, busy, error, act }
+}
+
+function ReplyHeading({ reply, quoted }: { reply: ReplyDraft; quoted: boolean }) {
+  return (
+    <>
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        <Who by={reply.editedAt ? 'person' : reply.by} />
+        <Badge variant={reply.sent ? 'secondary' : 'outline'} className="px-1.5 text-[0.65rem]">
+          {reply.sent ? 'posted' : replyWaits(reply) ? 'draft' : 'goes with your review'}
+        </Badge>
+        <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={reply.where}>
+          {reply.where}
+        </span>
+        {reply.sent?.url ? (
+          <OutLink href={reply.sent.url}>on the tracker</OutLink>
+        ) : null}
+      </div>
+      {quoted ? (
+        <blockquote className="border-l-2 pl-2 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+          <span className="font-semibold">{reply.from || 'somebody'}:</span> {reply.said}
+        </blockquote>
+      ) : null}
+    </>
+  )
+}
+
 export function ReplyCard({
   reply,
   tracker,
@@ -71,41 +113,12 @@ export function ReplyCard({
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(reply.body)
   const [todo, setTodo] = useState(reply.todo)
-  const [armed, setArmed] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const act = (does: () => Promise<void>, after?: () => void) => {
-    setBusy(true)
-    setError(null)
-    does()
-      .then(() => after?.())
-      .catch((e: unknown) => setError(say(e)))
-      .finally(() => {
-        setBusy(false)
-        setArmed(false)
-      })
-  }
+  const { armed, setArmed, busy, error, act } = useReplyAction()
   const box = 'w-full min-w-0 resize-y rounded-md border bg-background px-2 py-1 text-[0.75rem] leading-snug outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
   return (
     <article className={cn('flex min-w-0 flex-col gap-1 rounded-md border bg-card px-2 py-1.5 text-[0.7rem] leading-4', reply.by === 'agent' && !reply.sent && !reply.editedAt && 'border-l-2 border-l-agent')} data-reply={reply.id} data-waits={replyWaits(reply) ? 'yes' : 'no'}>
-      <div className="flex min-w-0 flex-wrap items-center gap-1">
-        <Who by={reply.editedAt ? 'person' : reply.by} />
-        <Badge variant={reply.sent ? 'secondary' : 'outline'} className="px-1.5 text-[0.65rem]">
-          {reply.sent ? 'posted' : replyWaits(reply) ? 'draft' : 'goes with your review'}
-        </Badge>
-        <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={reply.where}>
-          {reply.where}
-        </span>
-        {reply.sent?.url ? (
-          <OutLink href={reply.sent.url}>on the tracker</OutLink>
-        ) : null}
-      </div>
-      {quoted ? (
-        <blockquote className="border-l-2 pl-2 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
-          <span className="font-semibold">{reply.from || 'somebody'}:</span> {reply.said}
-        </blockquote>
-      ) : null}
+      <ReplyHeading reply={reply} quoted={quoted} />
       {editing ? (
         <>
           <label className="text-muted-foreground" htmlFor={`reply-${reply.id}`}>

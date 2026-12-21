@@ -5,7 +5,7 @@ import { probeServer } from 'kehikot-module-protocol/client'
 import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
 import { headerFallbackShows } from 'kehikot-module-protocol/client/header-fallback'
 
-import { current, type Seen } from '@/live/changes'
+import { current, type Seen, type SeenAll } from '@/live/changes'
 import { useChanges } from '@/live/use-changes'
 import { ChangeReview } from '@/view/change-review'
 import { api as realApi, type Api } from '@/wire/api'
@@ -18,6 +18,37 @@ export const LOADING_REVIEW = 'Loading the review…'
 
 export function App() {
   return <Screen host={useKehikot()} />
+}
+
+function useReviewReady(host: Host, cover: ReturnType<typeof coverFor>, row: Seen | undefined, seen: SeenAll, refused: string | null) {
+  /*
+   * The host holds its cover until this page says what it shows is drawn (2.70.0), so the first
+   * "Asking…" is under the cover rather than a flash: said when the answer is on screen — a cover
+   * that is not a wait, the sentence for no selection or a refusal, what each selected ref is, or
+   * the change and its review read. A new pick is not drawn until its own answer is, and the host
+   * may cover it again in this module's words (2.84.0). Never gated on being visible: the host keeps
+   * a covered page hidden, and waiting for it to be shown would hold the cover for the whole timeout.
+   */
+  const drawnKey = row?.at === 'change' ? `${projectKey(host)?.key ?? ''}|${row.url}` : null
+  const [reviewDrawnFor, setReviewDrawnFor] = useState<string | null>(null)
+  const reviewDrawn = drawnKey !== null && reviewDrawnFor === drawnKey
+  const onDrawn = useCallback(() => setReviewDrawnFor(drawnKey), [drawnKey])
+  const drawn = cover
+    ? cover !== 'waiting' && cover !== 'loading' && cover !== 'stale'
+    : host.where === 'hosted' &&
+      (!host.selection.length ||
+        Boolean(refused) ||
+        (row?.at === 'change' ? reviewDrawn : host.selection.every((ref) => Object.hasOwn(seen, ref) && seen[ref]?.at !== 'asking')))
+  const { ready, loading } = host
+  /* Said when it changes, not again for the same standing. */
+  const said = useRef<boolean | null>(null)
+  useEffect(() => {
+    if (said.current === drawn) return
+    said.current = drawn
+    if (drawn) ready?.()
+    else loading?.(LOADING_REVIEW)
+  }, [drawn, ready, loading])
+  return onDrawn
 }
 
 /**
@@ -72,33 +103,7 @@ export function Screen({ host, api = realApi }: { host: Host; api?: Api }) {
      selection, which is its own sentence below. */
   const cover = coverFor({ ...host, server }, { host: true })
 
-  /*
-   * The host holds its cover until this page says what it shows is drawn (2.70.0), so the first
-   * "Asking…" is under the cover rather than a flash: said when the answer is on screen — a cover
-   * that is not a wait, the sentence for no selection or a refusal, what each selected ref is, or
-   * the change and its review read. A new pick is not drawn until its own answer is, and the host
-   * may cover it again in this module's words (2.84.0). Never gated on being visible: the host keeps
-   * a covered page hidden, and waiting for it to be shown would hold the cover for the whole timeout.
-   */
-  const drawnKey = row?.at === 'change' ? `${projectKey(host)?.key ?? ''}|${row.url}` : null
-  const [reviewDrawnFor, setReviewDrawnFor] = useState<string | null>(null)
-  const reviewDrawn = drawnKey !== null && reviewDrawnFor === drawnKey
-  const onDrawn = useCallback(() => setReviewDrawnFor(drawnKey), [drawnKey])
-  const drawn = cover
-    ? cover !== 'waiting' && cover !== 'loading' && cover !== 'stale'
-    : host.where === 'hosted' &&
-      (!host.selection.length ||
-        Boolean(refused) ||
-        (row?.at === 'change' ? reviewDrawn : host.selection.every((ref) => Object.hasOwn(seen, ref) && seen[ref]?.at !== 'asking')))
-  const { ready, loading } = host
-  /* Said when it changes, not again for the same standing. */
-  const said = useRef<boolean | null>(null)
-  useEffect(() => {
-    if (said.current === drawn) return
-    said.current = drawn
-    if (drawn) ready?.()
-    else loading?.(LOADING_REVIEW)
-  }, [drawn, ready, loading])
+  const onDrawn = useReviewReady(host, cover, row, seen, refused)
 
   return (
     /* `min-w-0` and `overflow-x-hidden` on the one scroller: nothing on this

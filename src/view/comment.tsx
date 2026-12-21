@@ -15,23 +15,7 @@ export const SMALL = 'h-6 px-2 text-[0.7rem]'
 
 const say = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-/**
- * Where words are typed: for a new comment, and for rewording one.
- *
- * `onSave` is a promise and the box stays open until it resolves. A refusal —
- * the server would not anchor the comment, the ticket was stale — is shown
- * here, under the words, with the words still in the box. Clearing a
- * paragraph somebody just wrote because the save failed is the one thing a
- * composer must never do.
- */
-export function Composer({
-  label,
-  initial = '',
-  saveLabel,
-  onSave,
-  onCancel,
-  held,
-}: {
+interface ComposerProps {
   /** What the box is for, said to a screen reader and shown above it: "Comment on new line 12". */
   label: string
   initial?: string
@@ -43,7 +27,9 @@ export function Composer({
    * target they are aimed at, and that aim in words. Absent, nothing is held.
    */
   held?: { target: string; aim: string }
-}) {
+}
+
+function useComposer(initial: string, { held, onSave, onCancel }: ComposerProps) {
   const holding = useHolding()
   /* What was there when the typing started: the comment's own words for a reword, nothing for a new one. */
   const was = useRef(held ? holding.read(held.target) : null).current
@@ -81,6 +67,21 @@ export function Composer({
     keep(null)
     onCancel()
   }
+  return { was, body, setBody, keep, saving, error, box, save, cancel }
+}
+
+/**
+ * Where words are typed: for a new comment, and for rewording one.
+ *
+ * `onSave` is a promise and the box stays open until it resolves. A refusal —
+ * the server would not anchor the comment, the ticket was stale — is shown
+ * here, under the words, with the words still in the box. Clearing a
+ * paragraph somebody just wrote because the save failed is the one thing a
+ * composer must never do.
+ */
+export function Composer(props: ComposerProps) {
+  const { label, initial = '', saveLabel } = props
+  const { was, body, setBody, keep, saving, error, box, save, cancel } = useComposer(initial, props)
 
   return (
     <div className="flex flex-col gap-1 border-y bg-card px-2 py-1.5 font-sans text-[0.7rem] leading-4">
@@ -143,31 +144,7 @@ export function Who({ by }: { by: Comment['by'] }) {
   )
 }
 
-/**
- * One point of the review, as a card under its line in the diff (or in the list of points not on a
- * line): who wrote it and where it stands, its words, what a run said about it, the evidence
- * attached to it, and — while it is a draft — Approve (an agent's), Edit and Remove. Its code
- * reference points the other modules that show code at the lines.
- *
- * A SENT point offers none of those. It is on the tracker, where people may have read and answered
- * it; the copy here is a record of what was said, and a record that can be edited is not one. It can
- * be marked resolved (and opened again). The server refuses the rest as well (`review/draft.ts`);
- * this is the page not offering what would be refused.
- */
-export function PointCard({
-  comment,
-  stale,
-  quoted = true,
-  evidence,
-  onLocate,
-  onReword,
-  onDrop,
-  onKeep,
-  onResolve,
-  onDecline,
-  onUndecline,
-  autoApproved = false,
-}: {
+interface PointProps {
   comment: Comment
   /** Why this point is not against the current code, when it is not. */
   stale?: string | null
@@ -186,7 +163,21 @@ export function PointCard({
   onUndecline?(id: string): Promise<void>
   /** The person has auto-approve on: an agent's draft goes out with the review as it is. */
   autoApproved?: boolean
-}) {
+}
+
+/**
+ * One point of the review, as a card under its line in the diff (or in the list of points not on a
+ * line): who wrote it and where it stands, its words, what a run said about it, the evidence
+ * attached to it, and — while it is a draft — Approve (an agent's), Edit and Remove. Its code
+ * reference points the other modules that show code at the lines.
+ *
+ * A SENT point offers none of those. It is on the tracker, where people may have read and answered
+ * it; the copy here is a record of what was said, and a record that can be edited is not one. It can
+ * be marked resolved (and opened again). The server refuses the rest as well (`review/draft.ts`);
+ * this is the page not offering what would be refused.
+ */
+export function PointCard(props: PointProps) {
+  const { comment, stale, quoted = true, evidence, onReword, onDecline, onUndecline } = props
   /* A reword somebody was in the middle of when the page reloaded reopens. */
   const holding = useHolding()
   const [editing, setEditing] = useState(() => holding.read(`reword:${comment.id}`) !== null)
@@ -230,35 +221,7 @@ export function PointCard({
       data-sent={comment.sent ? 'yes' : 'no'}
       data-state={state}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-1">
-        <Who by={comment.by} />
-        <Badge variant={state === 'draft' ? 'outline' : 'secondary'} className="px-1.5 text-[0.65rem]">
-          {state === 'draft' && autoApproved && comment.by === 'agent' ? 'auto-approved' : STATE_WORD[state]}
-          {comment.sent?.folded ? ', in the summary' : ''}
-        </Badge>
-        {comment.meta ? (
-          <Badge variant="outline" className="px-1.5 text-[0.65rem]">
-            {SEVERITY_WORD[comment.meta.severity]}
-          </Badge>
-        ) : null}
-        {/* A path is one unbroken string. `min-w-0` and `truncate` are what stop it from sizing the
-            row, and the row from sizing the page. */}
-        <button
-          type="button"
-          className="min-w-0 flex-1 truncate text-left font-mono text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground"
-          title={`Show ${comment.path} at ${comment.startLine !== undefined ? `lines ${comment.startLine}–${comment.line}` : `line ${comment.line}`} in the modules that show code`}
-          data-code={comment.id}
-          onClick={() => {
-            setLocated(null)
-            void onLocate().then(setLocated)
-          }}
-        >
-          {codeLabel(comment)}
-        </button>
-        {comment.sent?.url ? (
-          <OutLink href={comment.sent.url}>on the tracker</OutLink>
-        ) : null}
-      </div>
+      <PointHeading point={props} state={state} setLocated={setLocated} />
       {located ? <p className="text-muted-foreground" data-testid="located">{located}</p> : null}
       {stale ? <p className="text-del-mark">{stale}</p> : null}
       {quoted && comment.quote.trim() ? (
@@ -272,42 +235,94 @@ export function PointCard({
           {error}
         </p>
       ) : null}
-      <div className="flex flex-wrap items-center justify-end gap-1">
-        {comment.sent ? (
-          <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => act(onResolve(comment.id, !comment.resolved))}>
-            {comment.resolved ? 'Open again' : 'Mark resolved'}
-          </Button>
-        ) : (
-          <>
-            <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => setEditing(true)}>
-              Edit
-            </Button>
-            {comment.by === 'agent' && !comment.kept ? (
-              <Button type="button" variant="outline" size="sm" className={SMALL} onClick={() => act(onKeep(comment.id))}>
-                Approve
-              </Button>
-            ) : null}
-            {/* An agent's point not approved is declined, not removed: the agent is told, and it does not come back. */}
-            {comment.by === 'agent' && !comment.kept && onDecline ? (
-              <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => act(onDecline(comment.id))}>
-                Decline
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className={cn(SMALL, armed && 'text-destructive')}
-                onBlur={() => setArmed(false)}
-                onClick={() => (armed ? act(onDrop(comment.id)) : setArmed(true))}
-              >
-                {armed ? 'Remove it?' : 'Remove'}
-              </Button>
-            )}
-          </>
-        )}
-      </div>
+      <PointActions point={props} act={act} armed={armed} setArmed={setArmed} edit={() => setEditing(true)} />
     </article>
+  )
+}
+
+function PointHeading({ point, state, setLocated }: {
+  point: PointProps
+  state: PointState
+  setLocated(value: string | null): void
+}) {
+  const { comment, autoApproved = false, onLocate } = point
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1">
+      <Who by={comment.by} />
+      <Badge variant={state === 'draft' ? 'outline' : 'secondary'} className="px-1.5 text-[0.65rem]">
+        {state === 'draft' && autoApproved && comment.by === 'agent' ? 'auto-approved' : STATE_WORD[state]}
+        {comment.sent?.folded ? ', in the summary' : ''}
+      </Badge>
+      {comment.meta ? (
+        <Badge variant="outline" className="px-1.5 text-[0.65rem]">
+          {SEVERITY_WORD[comment.meta.severity]}
+        </Badge>
+      ) : null}
+      {/* A path is one unbroken string. `min-w-0` and `truncate` are what stop it from sizing the
+          row, and the row from sizing the page. */}
+      <button
+        type="button"
+        className="min-w-0 flex-1 truncate text-left font-mono text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground"
+        title={`Show ${comment.path} at ${comment.startLine !== undefined ? `lines ${comment.startLine}–${comment.line}` : `line ${comment.line}`} in the modules that show code`}
+        data-code={comment.id}
+        onClick={() => {
+          setLocated(null)
+          void onLocate().then(setLocated)
+        }}
+      >
+        {codeLabel(comment)}
+      </button>
+      {comment.sent?.url ? (
+        <OutLink href={comment.sent.url}>on the tracker</OutLink>
+      ) : null}
+    </div>
+  )
+}
+
+function PointActions({ point, act, armed, setArmed, edit }: {
+  point: PointProps
+  act(action: Promise<void>): void
+  armed: boolean
+  setArmed(value: boolean): void
+  edit(): void
+}) {
+  const { comment, onResolve, onKeep, onDecline, onDrop } = point
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-1">
+      {comment.sent ? (
+        <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => act(onResolve(comment.id, !comment.resolved))}>
+          {comment.resolved ? 'Open again' : 'Mark resolved'}
+        </Button>
+      ) : (
+        <>
+          <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={edit}>
+            Edit
+          </Button>
+          {comment.by === 'agent' && !comment.kept ? (
+            <Button type="button" variant="outline" size="sm" className={SMALL} onClick={() => act(onKeep(comment.id))}>
+              Approve
+            </Button>
+          ) : null}
+          {/* An agent's point not approved is declined, not removed: the agent is told, and it does not come back. */}
+          {comment.by === 'agent' && !comment.kept && onDecline ? (
+            <Button type="button" variant="ghost" size="sm" className={SMALL} onClick={() => act(onDecline(comment.id))}>
+              Decline
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={cn(SMALL, armed && 'text-destructive')}
+              onBlur={() => setArmed(false)}
+              onClick={() => (armed ? act(onDrop(comment.id)) : setArmed(true))}
+            >
+              {armed ? 'Remove it?' : 'Remove'}
+            </Button>
+          )}
+        </>
+      )}
+    </div>
   )
 }
 

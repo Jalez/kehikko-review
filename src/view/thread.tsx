@@ -51,18 +51,7 @@ export function ThreadCard({
   const body = (
     <>
       {why ? <p className="text-muted-foreground">{why}</p> : null}
-      <ol className="flex min-w-0 flex-col gap-1">
-        {thread.notes.map((note, at) => (
-          <li key={note.id ?? at} className="min-w-0">
-            <p className="flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground">
-              <span className="font-semibold text-foreground">{note.author || 'somebody'}</span>
-              {note.at ? <span>{note.at.slice(0, 10)}</span> : null}
-            </p>
-            {/* Their words as text: never markup, never a link. */}
-            <p className="whitespace-pre-wrap text-[0.75rem] leading-snug [overflow-wrap:anywhere]">{note.body}</p>
-          </li>
-        ))}
-      </ol>
+      <ThreadNotes thread={thread} />
       {replies.filter((r) => r.sent).map((reply) => (
         <ReplyCard key={reply.id} reply={reply} tracker={tracker} quoted={false} onReword={actions.onReword} onDrop={actions.onDrop} onKeep={actions.onKeep} />
       ))}
@@ -126,5 +115,22 @@ export function ThreadCard({
         </>
       )}
     </article>
+  )
+}
+
+function ThreadNotes({ thread }: { thread: Thread }) {
+  return (
+    <ol className="flex min-w-0 flex-col gap-1">
+      {thread.notes.map((note, at) => (
+        <li key={note.id ?? at} className="min-w-0">
+          <p className="flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground">
+            <span className="font-semibold text-foreground">{note.author || 'somebody'}</span>
+            {note.at ? <span>{note.at.slice(0, 10)}</span> : null}
+          </p>
+          {/* Their words as text: never markup, never a link. */}
+          <p className="whitespace-pre-wrap text-[0.75rem] leading-snug [overflow-wrap:anywhere]">{note.body}</p>
+        </li>
+      ))}
+    </ol>
   )
 }
