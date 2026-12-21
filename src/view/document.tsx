@@ -7,7 +7,7 @@ import type { Confirmed } from '@/wire/api'
 
 import { personMaySend, proposalBody, replyMaySend } from '../../review/draft.ts'
 import type { Report } from '../../review/send.ts'
-import { MAX_SUMMARY, short, type Comment, type Draft, type Proof, type Proposal, type ReplyDraft, type Verdict } from '../../review/shape.ts'
+import { short, type Comment, type Draft, type Proof, type ReplyDraft, type Verdict } from '../../review/shape.ts'
 
 import { PointCard, SMALL } from './comment.tsx'
 import { EvidenceList, type EvidenceAccess } from './evidence.tsx'
@@ -17,6 +17,7 @@ import { ThreadCard, type ThreadActions } from './thread.tsx'
 import type { Thread } from '../../forge/threads.ts'
 import { ReviewDiff } from './review-diff.tsx'
 import { codeLabel, type Place, type Spot } from './where.ts'
+import { VerdictEditor, VERDICT_WORD } from './verdict.tsx'
 
 /**
  * The review, as one container: what a person reads top to bottom and sends once.
@@ -41,8 +42,6 @@ import { codeLabel, type Place, type Spot } from './where.ts'
  * The ids, verdict and summary shown are sent along and the server refuses if the review has changed
  * since (`send` in doors.ts), so what was read is what goes out.
  */
-
-const VERDICT_WORD: Record<Verdict, string> = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' }
 
 const say = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -244,70 +243,31 @@ export function ReviewDocument({
   return (
     <article className="flex min-w-0 flex-col gap-3 text-[0.7rem] leading-4" aria-label="The review">
       {/* ---- 1. verdict and summary ---- */}
-      <section className="flex min-w-0 flex-col gap-1.5 rounded-md border bg-card p-2" aria-label="Verdict and summary">
-        <h3 className="text-[0.75rem] font-semibold">Verdict and summary</h3>
-        <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label="Verdict">
-          {(Object.keys(VERDICT_WORD) as Verdict[]).map((verdict) => (
-            <Button
-              key={verdict}
-              type="button"
-              role="radio"
-              aria-checked={draft.verdict === verdict}
-              variant={draft.verdict === verdict ? 'default' : 'outline'}
-              size="sm"
-              className={SMALL}
-              disabled={sending || confirming !== null}
-              onClick={() => void actions.onVerdict(verdict).catch((e: unknown) => setError(say(e)))}
-            >
-              {VERDICT_WORD[verdict]}
-            </Button>
-          ))}
-        </div>
-        <label htmlFor="summary" className="text-muted-foreground">
-          Summary — the review’s overall comment
-        </label>
-        <textarea
-          id="summary"
-          value={summary}
-          rows={3}
-          maxLength={MAX_SUMMARY}
-          disabled={sending || confirming !== null}
-          onChange={(event) => {
-            dirty.current = true
-            setSummary(event.target.value)
-            const base = summaryFrom ?? draft.summary
-            if (summaryFrom === null) setSummaryFrom(base)
-            holding.keep('summary', { base, text: event.target.value, aim: 'the review’s summary' })
-          }}
-          /* Saved when the box is left, not on every key: each save is a write to a file in the
-             project, and an agent reading the review mid-word gains nothing from half a sentence. */
-          onBlur={() => void saveSummary().catch((e: unknown) => setError(say(e)))}
-          className="w-full min-w-0 resize-y rounded-md border bg-background px-2 py-1 text-[0.75rem] leading-snug outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        />
-        {dirty.current && summaryFrom !== null && summaryFrom !== draft.summary ? (
-          <p data-testid="summary-stale" className="rounded-md border border-del-mark/50 bg-del px-2 py-1">
-            The saved summary was changed after these words were typed. It now says: “
-            {draft.summary.length > 160 ? `${draft.summary.slice(0, 159)}…` : draft.summary}” — leaving this box, or sending, replaces that.
-          </p>
-        ) : null}
-        {draft.proposal ? (
-          <ProposalBox
-            proposal={draft.proposal}
-            yours={summary}
-            disabled={sending || confirming !== null || !actions.onTake}
-            onTake={async (which) => {
-              await actions.onTake!(which, draft.proposal!.run)
-              if (which === 'summary') {
-                /* Taken on purpose, so whatever was being typed is replaced, held copy and all. */
-                dirty.current = false
-                holding.keep('summary', null)
-                setSummaryFrom(null)
-                setSummary(proposalBody(draft.proposal!))
-              }
-            }}
-          />
-        ) : null}
-      </section>
+      <VerdictEditor
+        draft={draft}
+        summary={summary}
+        stale={dirty.current && summaryFrom !== null && summaryFrom !== draft.summary}
+        disabled={sending || confirming !== null}
+        onVerdict={(verdict) => void actions.onVerdict(verdict).catch((e: unknown) => setError(say(e)))}
+        onChange={(text) => {
+          dirty.current = true
+          setSummary(text)
+          const base = summaryFrom ?? draft.summary
+          if (summaryFrom === null) setSummaryFrom(base)
+          holding.keep('summary', { base, text, aim: 'the review’s summary' })
+        }}
+        onBlur={() => void saveSummary().catch((e: unknown) => setError(say(e)))}
+        onTake={actions.onTake ? async (which) => {
+          await actions.onTake!(which, draft.proposal!.run)
+          if (which === 'summary') {
+            /* Taken on purpose, so whatever was being typed is replaced, held copy and all. */
+            dirty.current = false
+            holding.keep('summary', null)
+            setSummaryFrom(null)
+            setSummary(proposalBody(draft.proposal!))
+          }
+        } : undefined}
+      />
 
       {/* ---- 1b. send: right under the verdict and summary it posts ---- */}
       <section className="flex min-w-0 flex-col gap-1.5 rounded-md border bg-card p-2" aria-label="Send">
@@ -504,74 +464,4 @@ export function parseLines(path: string, lines: string, side: 'new' | 'old'): Pl
   const end = m[2] ? Number(m[2]) : start
   if (end < start) return null
   return { path: file, side, start, line: end }
-}
-
-/**
- * A review run's proposed summary and verdict, BESIDE the person's: never written into theirs except
- * by their own press. "Use this summary" asks first when their box has words in it.
- */
-function ProposalBox({ proposal, yours, disabled, onTake }: { proposal: Proposal; yours: string; disabled: boolean; onTake(which: 'summary' | 'verdict'): Promise<void> }) {
-  const [armed, setArmed] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const body = proposalBody(proposal)
-  const asks = yours.trim() !== '' && yours !== body
-  const take = (which: 'summary' | 'verdict') => {
-    setError(null)
-    setArmed(false)
-    onTake(which).catch((e: unknown) => setError(say(e)))
-  }
-  return (
-    <div data-testid="proposal" className="flex min-w-0 flex-col gap-1 rounded-md border border-agent/50 bg-background p-2">
-      <p className="font-semibold">
-        Proposed by review run {proposal.run}
-        <span className="font-normal text-muted-foreground"> — at {short(proposal.head)}, beside your summary and verdict</span>
-      </p>
-      <p>
-        Verdict: <strong>{VERDICT_WORD[proposal.verdict]}</strong>
-      </p>
-      <p className="text-muted-foreground">
-        {proposal.door === 'one-way' ? 'One-way: hard or impossible to undo, so it waits for you.' : 'Two-way: cheap to undo.'}
-        {proposal.uiux ? ' It touches what people see, so it waits for you.' : ''}
-      </p>
-      <p className="min-w-0 whitespace-pre-wrap text-[0.75rem] leading-snug [overflow-wrap:anywhere]">{proposal.summary}</p>
-      {proposal.pathToSuccess.length ? (
-        <>
-          <p className="font-semibold">To get this approved:</p>
-          <ol className="list-decimal pl-4">
-            {proposal.pathToSuccess.map((step, at) => (
-              <li key={at} className="[overflow-wrap:anywhere]">
-                {step}
-              </li>
-            ))}
-          </ol>
-        </>
-      ) : null}
-      {proposal.sent ? (
-        <p>
-          Sent by an automated run at {proposal.sent.at}, at {short(proposal.sent.head)}.
-        </p>
-      ) : null}
-      {error ? (
-        <p role="alert" className="rounded-md border border-del-mark/50 bg-del px-2 py-1">
-          {error}
-        </p>
-      ) : null}
-      <div className="flex flex-wrap items-center justify-end gap-1">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className={cn(SMALL, armed && 'text-destructive')}
-          disabled={disabled}
-          onBlur={() => setArmed(false)}
-          onClick={() => (asks && !armed ? setArmed(true) : take('summary'))}
-        >
-          {armed ? 'Replace your summary?' : 'Use this summary'}
-        </Button>
-        <Button type="button" variant="outline" size="sm" className={SMALL} disabled={disabled} onClick={() => take('verdict')}>
-          Use this verdict
-        </Button>
-      </div>
-    </div>
-  )
 }
