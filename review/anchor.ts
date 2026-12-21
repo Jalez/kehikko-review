@@ -122,6 +122,10 @@ export function anchor(files: readonly FileDiff[], want: Want, where = 'this dif
      between them is; the lines of the OTHER side interleaved among them
      (additions inside an old-side range) are not part of it and are not quoted. */
   const covered = end.hunk.lines.slice(start.at, end.at + 1).filter((line) => line.kind !== 'note' && on(line, side) !== null)
+  return anchorCovered(file, path, side, covered)
+}
+
+function anchorCovered(file: FileDiff, path: string, side: Side, covered: readonly DiffLine[]): Anchoring {
   const last = covered[covered.length - 1]
   if (!last) return { ok: false, error: `Nothing on the ${SIDE_WORD[side]} side of "${path}" is in that range.` }
 

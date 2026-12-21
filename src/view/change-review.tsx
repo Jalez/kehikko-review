@@ -9,12 +9,12 @@ import { HeaderFallback } from 'kehikot-module-protocol/client/header-fallback'
 import { footerOf } from '@/footer'
 import { DOCUMENT, SHOTS, headerOf } from '@/header'
 import type { Host } from '@/wire/use-kehikot'
-import type { Api, ChangeRead } from '@/wire/api'
+import type { Api } from '@/wire/api'
 
 import { ID } from '../../id.ts'
 import { short, type Comment, type Draft, type Proof } from '../../review/shape.ts'
 
-import { ReviewDocument, type DiffState } from './document.tsx'
+import { ReviewDocument } from './document.tsx'
 import { ReviewDiff } from './review-diff.tsx'
 import { spotOf } from './where.ts'
 import type { Thread } from '../../forge/threads.ts'
@@ -24,6 +24,7 @@ import { askOf, commentAsked, locationOf, placeOf, type Place } from './where.ts
 import { heldAtProject } from '../wire/held-at-project.ts'
 import { useKeeps } from '../wire/keeps.ts'
 import { OutLink } from './out-link.tsx'
+import { useChange, type Loaded } from './use-change.ts'
 
 /**
  * One change, being reviewed: its header, and the review of it — verdict, summary and Send at the
@@ -48,8 +49,6 @@ import { OutLink } from './out-link.tsx'
  * A failure of one is drawn where that one would have been, in the tracker's own words, and does not
  * take the other with it.
  */
-
-type Loaded<T> = { at: 'loading' } | { at: 'error'; error: string } | { at: 'ok'; value: T }
 
 const say = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -130,50 +129,7 @@ export function ChangeReview({
   /** Told when the change and its review have first been read (or failed): what is shown is drawn. */
   onDrawn?: () => void
 }) {
-  /* ---- the change ---- */
-  const [change, setChange] = useState<Loaded<ChangeRead>>({ at: 'loading' })
-  const [again, setAgain] = useState(0)
-  /* What the last successful read was a read OF, and the head it found. */
-  const read = useRef<{ key: string; head: string } | null>(null)
-  useEffect(() => {
-    const key = `${url}|${again}`
-    /* `hintHead` is a dependency on purpose: the host's reading naming a head this page has not seen
-       is the one signal it gets that somebody pushed. The forge is then asked, and what IT says is
-       the head. */
-    if (read.current?.key === key && (hintHead === null || hintHead === read.current.head)) return
-    let live = true
-    setChange((was) => (was.at === 'ok' && read.current?.key === key ? was : { at: 'loading' }))
-    api
-      .change(url)
-      .then((value) => {
-        if (!live) return
-        read.current = { key, head: value.head }
-        setChange({ at: 'ok', value })
-      })
-      .catch((e: unknown) => live && setChange({ at: 'error', error: say(e) }))
-    return () => {
-      live = false
-    }
-  }, [api, url, again, hintHead])
-
-  const head = change.at === 'ok' ? change.value.head : null
-  const commits = change.at === 'ok' ? change.value.commits : []
-
-  /* ---- the diff of the whole change at that head: once per head ---- */
-  const [patch, setPatch] = useState<DiffState>({ at: 'loading' })
-  const [diffAgain, setDiffAgain] = useState(0)
-  useEffect(() => {
-    if (!head) return
-    let live = true
-    setPatch((was) => (was.at === 'ok' && was.value.key === `${url}|${head}` ? was : { at: 'loading' }))
-    api
-      .patch(url, head)
-      .then((value) => live && setPatch({ at: 'ok', value }))
-      .catch((e: unknown) => live && setPatch({ at: 'error', error: say(e) }))
-    return () => {
-      live = false
-    }
-  }, [api, url, head, diffAgain])
+  const { change, head, commits, patch, retryChange, retryDiff } = useChange(api, url, hintHead)
 
   /* ---- which view ---- */
   /* Kept for this container (this module on this kehikko) and back after a restart: a way of looking,
@@ -225,7 +181,7 @@ export function ChangeReview({
   useEffect(() => {
     if (round === roundSeen.current) return
     roundSeen.current = round
-    if (failed.current) setAgain((n) => n + 1)
+    if (failed.current) retryChange()
     reread()
   }, [round, reread])
 
@@ -404,7 +360,7 @@ export function ChangeReview({
         </header>
 
         {change.at === 'loading' ? note(`Asking ${tracker} about ${refName}…`) : null}
-        {change.at === 'error' ? <Failure error={change.error} onAgain={() => setAgain((n) => n + 1)} /> : null}
+        {change.at === 'error' ? <Failure error={change.error} onAgain={retryChange} /> : null}
 
         {!projectPath
           ? note('No project is open, so there is nowhere to keep a review: this is the change’s diff alone. Open a project in Kehikot to write points on it.')
@@ -433,7 +389,7 @@ export function ChangeReview({
               spot={spot}
             />
           ) : patch.at === 'error' ? (
-            <Failure error={patch.error} onAgain={() => setDiffAgain((n) => n + 1)} />
+            <Failure error={patch.error} onAgain={retryDiff} />
           ) : (
             note('Reading the diff…')
           )
@@ -451,7 +407,7 @@ export function ChangeReview({
             diff={patch}
             threads={threads}
             spot={spot}
-            onDiffAgain={() => setDiffAgain((n) => n + 1)}
+            onDiffAgain={retryDiff}
             asked={asked}
             onAsked={onAsked}
             actions={{
