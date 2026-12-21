@@ -1,3 +1,4 @@
+import { journeys } from '../behaviour/steps.ts'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
@@ -18,6 +19,8 @@ import type { Host, Press } from '../src/wire/use-kehikot.ts'
 import { inThread } from '../src/diff/patch.ts'
 
 import { FIRST, GH_URL, HEAD, MERGE_BASE, PATCH } from './fake.ts'
+
+const { journey, runJourneys } = journeys('render.test.tsx.feature')
 
 /**
  * The words and the controls on screen, asserted by rendering the real page
@@ -423,8 +426,9 @@ describe('the review, as a document', () => {
     expect(fireEvent.click(link)).toBe(true)
   })
 
-  test('the diff of the whole change is drawn, every file listed, and a point sits right under its line', async () => {
+  journey('I open the whole change', 'I see the files and points under their lines', async function* () {
     const { container } = await opened({ comments: [comment({ id: 'c-1' })] })
+    yield
     await waitFor(() => expect(card('c-1')).toBeTruthy())
     expect([...container.querySelectorAll('[data-file]')].map((f) => f.getAttribute('data-file'))).toEqual(['src/one.ts', 'src/gone.ts', 'logo.png'])
     const file = container.querySelector('[data-file="src/one.ts"]')!
@@ -476,10 +480,11 @@ describe('the review, as a document', () => {
     expect(apart.contains(card('c-3'))).toBe(false)
   })
 
-  test('with several changes selected it reviews one and offers the others', async () => {
+  journey('I select several changes', 'I can choose which one to review', async function* () {
     const two = reading({ rows: [row('gh#46'), row('gh#47', { number: 47, url: 'https://github.com/o/r/pull/47', title: 'Another' })] })
     const made = fakeApi()
     const { container } = render(<Screen host={host({ selection: ['gh#46', 'gh#47'] }, two)} api={made.api} />)
+    yield
     await waitFor(() => expect(container.querySelector('[data-ref="gh#46"]')).toBeTruthy())
     await waitFor(() => expect(header('change')).toBeTruthy())
     expect(header('change')).toMatchObject({ kind: 'switch', value: 'c0', options: [{ id: 'c0', label: 'gh#46' }, { id: 'c1', label: 'gh#47' }] })
@@ -489,11 +494,12 @@ describe('the review, as a document', () => {
     expect(container.querySelector('[data-ref="gh#46"]')).toBeNull()
   })
 
-  test('a tracker that will not answer is quoted, with a way to try again', async () => {
+  journey('I open a change the tracker cannot read', 'I see the reason and a retry control', async function* () {
     const made = fakeApi()
     let fail = true
     made.api.change = () => (fail ? Promise.reject(new Error('gh: To get started with GitHub CLI, please run: gh auth login')) : Promise.resolve(change))
     render(<Screen host={host()} api={made.api} />)
+    yield
     await screen.findByText(/gh auth login/)
     fail = false
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -522,10 +528,11 @@ describe('the review, as a document', () => {
 })
 
 describe('a point’s code reference, and a comment asked for at a place', () => {
-  test('pressing the code reference points Source and Diff there: location.set, intent show', async () => {
+  journey('I press a code reference', 'the host receives the location to show', async function* () {
     const at = pointing()
     await opened({ comments: [comment({ id: 'c-1', startLine: 9, line: 11 }), comment({ id: 'c-2', side: 'old', line: 4 })] }, { locate: at.locate })
     fireEvent.click(within(card('c-1')).getByRole('button', { name: /src\/one\.ts:9-11/ }))
+    yield
     await waitFor(() => expect(at.asked).toHaveLength(1))
     expect(at.asked[0]).toEqual([{ change: 'gh#46', path: 'src/one.ts', line: 9, endLine: 11, side: 'new', commit: HEAD }, 'show'])
     /* A removed line counts on the base, which a whole-change point does not record: no commit. */
@@ -554,12 +561,13 @@ describe('a point’s code reference, and a comment asked for at a place', () =>
     ...over,
   })
 
-  test('“comment here” opens New point at that place, and saving anchors it there', async () => {
+  journey('I ask to comment from another view', 'the saved point targets that location', async function* () {
     const made = fakeApi()
     const view = render(<Screen host={host({ location: asking({ line: 10, endLine: 12 }) })} api={made.api} />)
     const box = await screen.findByLabelText('New point at src/one.ts:10-12', { selector: 'textarea' })
     fireEvent.change(box, { target: { value: 'This branch never runs.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add to review' }))
+    yield
     await waitFor(() => expect(made.calls.added).toEqual([{ view: 'all', commit: HEAD, path: 'src/one.ts', side: 'new', line: 12, startLine: 10, body: 'This branch never runs.' }]))
     await waitFor(() => expect(screen.queryByTestId('new-point')).toBeNull())
     /* The same ask, delivered again, is not opened twice. */
@@ -596,9 +604,10 @@ describe('a point’s code reference, and a comment asked for at a place', () =>
     await waitFor(() => expect(made.calls.focus.at(-1)).toEqual(['gh#46', 'feat: an official module list', asking({ intent: 'show' })]))
   })
 
-  test('pressing a line number opens a new point under that line; shift-pressing another makes it a range', async () => {
+  journey('I select a line and extend the range', 'the new point covers both lines', async function* () {
     const { calls } = await opened()
     fireEvent.click(await screen.findByRole('button', { name: 'Comment on new line 11 of src/one.ts' }))
+    yield
     expect(screen.getByLabelText('New point at src/one.ts:11', { selector: 'textarea' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Comment on new line 13 of src/one.ts' }), { shiftKey: true })
     const box = screen.getByLabelText('New point at src/one.ts:11-13', { selector: 'textarea' })
@@ -632,8 +641,9 @@ describe('a point’s code reference, and a comment asked for at a place', () =>
 })
 
 describe('what the person does with a point', () => {
-  test('an agent’s point is marked as an agent’s and offers Approve; Remove takes two presses', async () => {
+  journey('I inspect an agent suggestion', 'I can approve it', async function* () {
     const { calls } = await opened({ comments: [comment({ id: 'c-1', by: 'agent' }), comment({ id: 'c-2' })] })
+    yield
     await waitFor(() => expect(card('c-1')).toBeTruthy())
     expect(within(card('c-1')).getByText('agent')).toBeTruthy()
     expect(within(card('c-2')).queryByRole('button', { name: 'Approve' })).toBeNull()
@@ -648,8 +658,9 @@ describe('what the person does with a point', () => {
     await waitFor(() => expect(calls.dropped).toEqual(['c-2']))
   })
 
-  test('Decline takes an agent’s point out of the diff, with Undo and an optional reason the agent reads', async () => {
+  journey('I decline a point', 'it leaves the diff and I can undo', async function* () {
     const { calls } = await opened({ comments: [comment({ id: 'c-1', by: 'agent' })] })
+    yield
     expect(within(card('c-1')).queryByRole('button', { name: 'Remove' })).toBeNull()
     fireEvent.click(within(card('c-1')).getByRole('button', { name: 'Decline' }))
     await waitFor(() => expect(card('c-1').getAttribute('data-state')).toBe('declined'))
@@ -666,9 +677,10 @@ describe('what the person does with a point', () => {
     expect(calls.declined.at(-1)).toEqual(['undo', 'c-1'])
   })
 
-  test('auto-approve is the person’s switch: agents’ points then go with Send, still confirmed, a declined one not', async () => {
+  journey('I enable automatic approval', 'agent points are kept automatically', async function* () {
     const { calls } = await opened({ comments: [comment({ id: 'c-1', by: 'agent' }), comment({ id: 'c-2', by: 'agent', line: 12, declined: { at: AT } })], verdict: 'comment', summary: 'x' })
     const box = within(screen.getByTestId('auto-approve')).getByRole('checkbox') as HTMLInputElement
+    yield
     expect(box.checked).toBe(false)
     fireEvent.click(box)
     await waitFor(() => expect(calls.auto).toEqual([true]))
@@ -680,11 +692,12 @@ describe('what the person does with a point', () => {
     await waitFor(() => expect(calls.sent[0]?.ids).toEqual(['c-1']))
   })
 
-  test('Edit rewords a point in place', async () => {
+  journey('I edit a point', 'the new wording replaces the old', async function* () {
     const { calls } = await opened({ comments: [comment({ id: 'c-1', body: 'first words' })] })
     fireEvent.click(within(card('c-1')).getByRole('button', { name: 'Edit' }))
     fireEvent.change(screen.getByLabelText(/Reword the point on/, { selector: 'textarea' }), { target: { value: 'better words' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    yield
     await waitFor(() => expect(calls.reworded).toEqual([['c-1', 'better words']]))
   })
 
@@ -716,12 +729,13 @@ describe('what the person does with a point', () => {
 describe('evidence', () => {
   const proof = (over: Partial<Proof> & { id: string }): Proof => ({ kind: 'screenshot', caption: `caption of ${over.id}`, file: `${over.id}.png`, bytes: 100, by: 'agent', at: AT, ...over })
 
-  test('a point shows its evidence small; a screenshot opens full size, a log opens as text', async () => {
+  journey('I open screenshot evidence', 'I can inspect the full picture', async function* () {
     await opened({
       comments: [comment({ id: 'c-1' })],
       evidence: [proof({ id: 'e-000000000001', point: 'c-1' }), proof({ id: 'e-000000000002', kind: 'log', file: 'e-000000000002.txt', point: 'c-1' }), proof({ id: 'e-000000000003' })],
     })
     const small = within(card('c-1')).getByTestId('point-evidence')
+    yield
     expect([...small.querySelectorAll('[data-evidence]')].map((e) => e.getAttribute('data-evidence'))).toEqual(['e-000000000001', 'e-000000000002'])
     const img = small.querySelector('img')!
     expect(img.getAttribute('src')).toBe('./api/evidence?id=e-000000000001')
@@ -779,8 +793,9 @@ describe('other people’s threads, in the diff, and replies sent with the revie
     expect(calls.threadReads).toBe(1)
   })
 
-  test('Draft reply under a thread keeps the person’s reply; it goes with the review', async () => {
+  journey('I draft a thread reply', 'it accompanies the review', async function* () {
     const { calls } = await opened({}, {}, [THREAD])
+    yield
     await waitFor(() => expect(thread('gh-comment:7')).toBeTruthy())
     fireEvent.click(within(thread('gh-comment:7')).getByRole('button', { name: 'Draft reply' }))
     fireEvent.change(within(thread('gh-comment:7')).getByLabelText('Reply to ada', { selector: 'textarea' }), { target: { value: 'Because.' } })
@@ -789,8 +804,9 @@ describe('other people’s threads, in the diff, and replies sent with the revie
     await waitFor(() => expect(within(thread('gh-comment:7')).getByText('goes with your review')).toBeTruthy())
   })
 
-  test('an agent’s reply waits for Approve; then the one Send posts the review and the reply after one confirmation', async () => {
+  journey('I approve an agent reply', 'it can be sent with the review', async function* () {
     const { calls } = await opened({ replies: [REPLY], verdict: 'comment', summary: 'Answered.' }, {}, [THREAD])
+    yield
     await waitFor(() => expect(document.querySelector('[data-reply="r-000000000001"]')).toBeTruthy())
     const reply = () => within(document.querySelector('[data-reply="r-000000000001"]') as HTMLElement)
     expect(thread('gh-comment:7').contains(document.querySelector('[data-reply="r-000000000001"]'))).toBe(true)
@@ -829,7 +845,7 @@ describe('other people’s threads, in the diff, and replies sent with the revie
 })
 
 describe('sending', () => {
-  test('the first press shows exactly what will be posted and posts nothing; the second posts that', async () => {
+  journey('I send a review', 'only confirmation posts the previewed content', async function* () {
     const { calls } = await opened({
       comments: [comment({ id: 'c-1' }), comment({ id: 'c-2', by: 'agent', line: 12, kept: AT }), comment({ id: 'c-3', by: 'agent', line: 13 })],
       verdict: 'approve',
@@ -837,6 +853,7 @@ describe('sending', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Send review…' }))
     const confirm = within(await screen.findByTestId('confirm'))
+    yield
     expect(confirm.getByText('Nothing has been posted yet. This is what will be:')).toBeTruthy()
     expect(confirm.getByText(/2 points, 1 of them drafted by an agent and approved by you, posted under your name\./)).toBeTruthy()
     expect(confirm.getByText(/1 agent point you have not approved stays here as a draft, unsent\./)).toBeTruthy()
@@ -1035,10 +1052,11 @@ describe('typed words are held across a reload, aimed at what they were typed on
     return opened(start, over)
   }
 
-  test('a new point at a place: typed → reload → asked again there, its words are back', async () => {
+  journey('I reload while writing a point', 'my words return at the same place', async function* () {
     const at: SharedLocation = { change: 'gh#46', path: 'src/one.ts', line: 12, side: 'new', intent: 'comment', at: 'a' }
     await opened({}, { location: at })
     fireEvent.change(screen.getByLabelText('New point at src/one.ts:12', { selector: 'textarea' }), { target: { value: 'Half a thought' } })
+    yield
     expect(held()[0]?.[0]).toBe(`${GH_URL}|new:new:12:12:src/one.ts`)
     await reload({}, { location: { ...at, at: 'b' } })
     expect((screen.getByLabelText('New point at src/one.ts:12', { selector: 'textarea' }) as HTMLTextAreaElement).value).toBe('Half a thought')
@@ -1178,8 +1196,9 @@ describe('a review run, on the page', () => {
     at: AT,
   }
 
-  test('a point says its severity, ruling, reason, evidence and challenge, in words', async () => {
+  journey('I inspect a review run', 'I see severity and supporting evidence', async function* () {
     await opened({ comments: [comment({ id: 'c-1', by: 'agent', meta: META })] })
+    yield
     expect(card('c-1').textContent).toContain('Blocking')
     const point = within(card('c-1')).getByTestId('point')
     expect(point.textContent).toContain('Required')
@@ -1192,9 +1211,10 @@ describe('a review run, on the page', () => {
     expect(point.textContent).toContain('javascript:alert(1)')
   })
 
-  test('the proposal is beside the person’s summary, with the path to success, and is taken only when pressed', async () => {
+  journey('I read a proposed summary', 'my own summary remains alongside it', async function* () {
     const made = await opened({ summary: 'My own words.', summaryBy: 'person', proposal: PROPOSAL })
     const box = screen.getByTestId('proposal')
+    yield
     expect(box.textContent).toContain('Proposed by review run run-1')
     expect(box.textContent).toContain('Request changes')
     expect(box.textContent).toContain('To get this approved:')
@@ -1226,8 +1246,9 @@ describe('a review run, on the page', () => {
 })
 
 describe('the Before / after view', () => {
-  test('is a View option; it shows pairs side by side, and a refused picture only as text', async () => {
+  journey('I switch to Before / after', 'I see the paired pictures', async function* () {
     const made = await opened()
+    yield
     expect(header('showing')).toBeTruthy()
     expect(press('showing', 'shots')).toBe(true)
     const view = await screen.findByTestId('shots')
@@ -1312,3 +1333,5 @@ describe('the review is told when it changed, never asked on a clock', () => {
     }
   })
 })
+
+runJourneys()

@@ -1,3 +1,4 @@
+import { journeys } from '../behaviour/steps.ts'
 import { describe, expect, test } from 'bun:test'
 
 import { locate } from '../forge/locate.ts'
@@ -7,6 +8,8 @@ import { CHANGES_REQUESTED, composeBody, execute, foldText, gather, githubPlace,
 import { changeOf, type Comment, type Draft, type Sent, type Verdict } from '../review/shape.ts'
 
 import { BASE, FIRST, GH_URL, GL_COMMITS, GL_MR, GL_URL, HEAD, MERGE_BASE, fake, githubReads, isPost, pathOf, refused, sentBody } from './fake.ts'
+
+const { journey, runJourneys } = journeys('send.test.ts.feature')
 
 /**
  * Sending, against a runner that starts nothing.
@@ -170,7 +173,7 @@ describe('the plan for GitHub', () => {
 })
 
 describe('the plan for GitLab', () => {
-  test('one thread per comment, positioned on the right three commits, then the note, then the approval', () => {
+  journey('I prepare a GitLab review', 'threads target the appropriate commits', function* () {
     const draft = draftOf(
       gl,
       [
@@ -186,6 +189,7 @@ describe('the plan for GitLab', () => {
     const made = planned(gl, draft, { ...facts, base: MERGE_BASE, start: BASE })
     const whole = { position_type: 'text', base_sha: MERGE_BASE, start_sha: BASE, head_sha: HEAD }
     const discussions = 'projects/g%2Fsub%2Fp/merge_requests/7/discussions'
+    yield
     expect(made.steps).toEqual([
       { kind: 'gitlab-thread', path: discussions, inline: { id: 'added', payload: { body: 'words of added', position: { ...whole, old_path: 'src/one.ts', new_path: 'src/one.ts', new_line: 11 } } } },
       { kind: 'gitlab-thread', path: discussions, inline: { id: 'removed', payload: { body: 'words of removed', position: { ...whole, old_path: 'src/one.ts', new_path: 'src/one.ts', old_line: 11 } } } },
@@ -351,7 +355,7 @@ describe('the executor, GitHub', () => {
     expect(state.draft.summary).toBe('Looks right.')
   })
 
-  test('nothing is sent twice: sending again after a partial failure posts only what is left', async () => {
+  journey('I retry a partial send', 'posted comments are never duplicated', async function* () {
     const draft = two()
     const { state, hooks } = memory(draft)
     const failing = fake((_run, calls) => (calls.length === 1 ? reviewOk : refused(500, 'Server Error')))
@@ -360,6 +364,7 @@ describe('the executor, GitHub', () => {
     const again = fake(() => reviewOk)
     const second = memory(state.draft)
     const report = await execute(again.run, gh, planned(gh, state.draft), state.draft, second.hooks)
+    yield
     expect(again.calls.map(sentBody)).toEqual([
       { commit_id: HEAD, event: 'APPROVE', body: 'Looks right.', comments: [{ path: 'src/one.ts', line: 11, side: 'RIGHT', body: 'words of head-1' }] },
     ])
@@ -496,3 +501,5 @@ describe('the facts are read fresh', () => {
     expect(got.ok).toBe(false)
   })
 })
+
+runJourneys()

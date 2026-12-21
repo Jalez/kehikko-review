@@ -1,9 +1,12 @@
+import { journeys } from '../behaviour/steps.ts'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { cleanup, render } from '@testing-library/react'
 import { FIND_MARK_ATTRIBUTE, pageFind } from 'kehikot-module-protocol/client'
 
 import type { Comment } from '../review/shape.ts'
 import { PointCard } from '../src/view/comment.tsx'
+
+const { journey, runJourneys } = journeys('find.test.tsx.feature')
 
 /**
  * Find (protocol 2.69.0). A review's points are plain DOM, so the host's find bar is answered by the
@@ -49,11 +52,12 @@ const marks = (root: Element) => [...root.querySelectorAll(`mark[${FIND_MARK_ATT
 const words = { caseSensitive: false, wholeWord: true }
 
 describe('find in the review', () => {
-  test('marks and counts the matches in the points, and moves between them', () => {
+  journey('I search the review', 'I can navigate matching points', function* () {
     const root = points()
     const search = pageFind(() => {}, { root, visible: () => true, highlights: false })
     const { total, current } = search.run('cache', words, 'first')
     /* Both points say it, and both quote the line they are on. */
+    yield
     expect(total).toBeGreaterThanOrEqual(2)
     expect(current).toBe(1)
     expect(marks(root)).toHaveLength(total)
@@ -75,3 +79,5 @@ describe('find in the review', () => {
     expect(root.innerHTML).toBe(before)
   })
 })
+
+runJourneys()

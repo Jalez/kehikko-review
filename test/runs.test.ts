@@ -1,3 +1,4 @@
+import { journeys } from '../behaviour/steps.ts'
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,6 +12,8 @@ import type { Draft } from '../review/shape.ts'
 import { readDraftFor } from '../store.ts'
 
 import { GH_PULL, GH_URL, HEAD, GL_URL, fake, githubReads, isPost, pathOf } from './fake.ts'
+
+const { journey, runJourneys } = journeys('runs.test.ts.feature')
 
 /**
  * A review run, through the MCP door: its points carry meta, its summary and verdict are proposed
@@ -144,11 +147,12 @@ describe('propose_review', () => {
 })
 
 describe('a re-run never deletes the person’s comments or summary', () => {
-  test('drop_run_comments and a new run leave the person’s comments, summary and verdict exactly as they were', async () => {
+  journey('an agent replaces a run', 'my comments survive', async function* () {
     const dir = project()
     const { tool, post } = world()
     const base = { project: dir, change: GH_URL }
     /* The person writes first. */
+    yield
     expect((await post('/api/comment', { projectPath: dir, url: GH_URL, view: 'all', commit: HEAD, path: 'src/one.ts', side: 'new', line: 12, body: 'My comment.' }))?.status).toBe(200)
     await post('/api/verdict', { projectPath: dir, url: GH_URL, verdict: 'comment', summary: 'My summary.' })
     const person = draftAt(dir)
@@ -235,3 +239,5 @@ describe('read_change says who reviews it', () => {
     expect(got.text).toContain(`Head commit: ${HEAD}`)
   })
 })
+
+runJourneys()
