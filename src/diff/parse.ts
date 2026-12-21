@@ -106,6 +106,141 @@ function starts(header: string): { old: number; new: number } | null {
   return { old: Number(m[1]), new: Number(m[2]) }
 }
 
+function fileFromHeader(line: string): FileDiff {
+  /* The paths from the git header, which is the fallback: `a/x b/x` is
+     unambiguous only when neither path contains a space. The `---`/`+++`
+     lines below are the better source and overwrite this when they arrive.
+     Taking the header as a starting point rather than waiting is what
+     guarantees a file entry even for a rename with no content change, which
+     has no `---` lines at all. */
+  const rest = line.slice('diff --git '.length)
+  const half = Math.floor(rest.length / 2)
+  const guess = rest.slice(half + 1)
+  return {
+    path: unprefix(guess || rest),
+    from: null,
+    status: 'modified',
+    binary: false,
+    hunks: [],
+    added: 0,
+    removed: 0,
+    lines: 0,
+  }
+}
+
+/** Path and binary headers end a hunk. Rename and mode metadata leave it alone. */
+function readFileHeader(file: FileDiff, line: string): 'end' | 'keep' | null {
+  if (line.startsWith('--- ')) {
+    const path = line.slice(4).trim()
+    if (path === NOWHERE) file.status = 'added'
+    else file.from = unprefix(path)
+    return 'end'
+  }
+
+  if (line.startsWith('+++ ')) {
+    const path = line.slice(4).trim()
+    if (path === NOWHERE) {
+      file.status = 'removed'
+      /* The name of a deleted file is on the OLD side, and it is the only name
+         it has. Showing `/dev/null` would be technically faithful and useless. */
+      if (file.from) file.path = file.from
+    } else {
+      file.path = unprefix(path)
+      /* A rename is the case where both sides exist and differ. Git says so
+         explicitly with `rename from`/`rename to` as well, and that is read
+         below; this catches producers that only emit the paths. */
+      if (file.from && file.from !== file.path) file.status = 'renamed'
+    }
+    return 'end'
+  }
+
+  if (line.startsWith('rename from ')) {
+    file.from = line.slice('rename from '.length).trim()
+    file.status = 'renamed'
+    return 'keep'
+  }
+  if (line.startsWith('rename to ')) {
+    file.path = line.slice('rename to '.length).trim()
+    file.status = 'renamed'
+    return 'keep'
+  }
+  if (line.startsWith('new file mode')) {
+    file.status = 'added'
+    return 'keep'
+  }
+  if (line.startsWith('deleted file mode')) {
+    file.status = 'removed'
+    return 'keep'
+  }
+
+  /* Both spellings git uses. `Binary files … differ` is the default and
+     `GIT binary patch` is what `--binary` produces; either way there is
+     nothing to render and the file must still appear on the list. */
+  if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) {
+    file.binary = true
+    return 'end'
+  }
+
+  return null
+}
+
+function appendLine(file: FileDiff, hunk: Hunk, line: string, at: ReturnType<typeof starts>): boolean {
+  /*
+   * Inside a hunk. The first character is the marker and the rest is content,
+   * with two exceptions worth naming:
+   *
+   * - `\ No newline at end of file` is git talking about the previous line
+   *   rather than a line of the file. It is kept as a `note` so the reader
+   *   sees it, and it is counted in neither side's numbering.
+   * - An empty string is a context line whose content is empty. Git writes a
+   *   single space there, but enough producers strip trailing whitespace that
+   *   treating '' as "not part of the hunk" would end a hunk early and lose
+   *   every line after it. Losing lines is the one thing this file will not do.
+   */
+  const marker = line[0] ?? ''
+  if (marker === '\\') {
+    hunk.lines.push({ kind: 'note', text: line.slice(1).trim(), old: null, new: null })
+    file.lines += 1
+    return true
+  }
+  if (marker === '+') {
+    hunk.lines.push({ kind: 'add', text: line.slice(1), old: null, new: at?.new ?? null })
+    if (at) at.new += 1
+    file.added += 1
+    file.lines += 1
+    return true
+  }
+  if (marker === '-') {
+    hunk.lines.push({ kind: 'del', text: line.slice(1), old: at?.old ?? null, new: null })
+    if (at) at.old += 1
+    file.removed += 1
+    file.lines += 1
+    return true
+  }
+  if (marker === ' ' || marker === '') {
+    hunk.lines.push({
+      kind: 'context',
+      text: marker === '' ? '' : line.slice(1),
+      old: at?.old ?? null,
+      new: at?.new ?? null,
+    })
+    if (at) at.old += 1
+    if (at) at.new += 1
+    file.lines += 1
+    return true
+  }
+
+  /*
+   * Anything else ends the hunk rather than being swallowed.
+   *
+   * `index abc..def`, `similarity index`, `old mode`, and whatever a future
+   * git writes between files all land here. Ending the hunk is right because
+   * none of them is content; ignoring the line is right because inventing a
+   * row for it would put git's bookkeeping in among somebody's code.
+   */
+  return false
+}
+
 /**
  * One patch, as a list of files.
  *
@@ -130,10 +265,7 @@ export function parseDiff(text: string): FileDiff[] {
 
   let file: FileDiff | null = null
   let hunk: Hunk | null = null
-  let oldAt = 0
-  let newAt = 0
-  /** Whether the current hunk's header parsed, and therefore whether to number at all. */
-  let numbering = false
+  let position: ReturnType<typeof starts> = null
 
   const closeFile = () => {
     if (file) files.push(file)
@@ -146,151 +278,26 @@ export function parseDiff(text: string): FileDiff[] {
 
     if (line.startsWith('diff --git ')) {
       closeFile()
-      /* The paths from the git header, which is the fallback: `a/x b/x` is
-         unambiguous only when neither path contains a space. The `---`/`+++`
-         lines below are the better source and overwrite this when they arrive.
-         Taking the header as a starting point rather than waiting is what
-         guarantees a file entry even for a rename with no content change, which
-         has no `---` lines at all. */
-      const rest = line.slice('diff --git '.length)
-      const half = Math.floor(rest.length / 2)
-      const guess = rest.slice(half + 1)
-      file = {
-        path: unprefix(guess || rest),
-        from: null,
-        status: 'modified',
-        binary: false,
-        hunks: [],
-        added: 0,
-        removed: 0,
-        lines: 0,
-      }
-      hunk = null
+      file = fileFromHeader(line)
       continue
     }
 
     if (!file) continue
 
-    if (line.startsWith('--- ')) {
-      const path = line.slice(4).trim()
-      if (path === NOWHERE) file.status = 'added'
-      else file.from = unprefix(path)
-      hunk = null
-      continue
-    }
-
-    if (line.startsWith('+++ ')) {
-      const path = line.slice(4).trim()
-      if (path === NOWHERE) {
-        file.status = 'removed'
-        /* The name of a deleted file is on the OLD side, and it is the only name
-           it has. Showing `/dev/null` would be technically faithful and useless. */
-        if (file.from) file.path = file.from
-      } else {
-        file.path = unprefix(path)
-        /* A rename is the case where both sides exist and differ. Git says so
-           explicitly with `rename from`/`rename to` as well, and that is read
-           below; this catches producers that only emit the paths. */
-        if (file.from && file.from !== file.path) file.status = 'renamed'
-      }
-      hunk = null
-      continue
-    }
-
-    if (line.startsWith('rename from ')) {
-      file.from = line.slice('rename from '.length).trim()
-      file.status = 'renamed'
-      continue
-    }
-    if (line.startsWith('rename to ')) {
-      file.path = line.slice('rename to '.length).trim()
-      file.status = 'renamed'
-      continue
-    }
-    if (line.startsWith('new file mode')) {
-      file.status = 'added'
-      continue
-    }
-    if (line.startsWith('deleted file mode')) {
-      file.status = 'removed'
-      continue
-    }
-
-    /* Both spellings git uses. `Binary files … differ` is the default and
-       `GIT binary patch` is what `--binary` produces; either way there is
-       nothing to render and the file must still appear on the list. */
-    if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) {
-      file.binary = true
-      hunk = null
+    const header = readFileHeader(file, line)
+    if (header) {
+      if (header === 'end') hunk = null
       continue
     }
 
     if (line.startsWith('@@')) {
-      const at = starts(line)
+      position = starts(line)
       hunk = { header: line, lines: [] }
       file.hunks.push(hunk)
-      numbering = at !== null
-      oldAt = at?.old ?? 0
-      newAt = at?.new ?? 0
       continue
     }
 
-    if (!hunk) continue
-
-    /*
-     * Inside a hunk. The first character is the marker and the rest is content,
-     * with two exceptions worth naming:
-     *
-     * - `\ No newline at end of file` is git talking about the previous line
-     *   rather than a line of the file. It is kept as a `note` so the reader
-     *   sees it, and it is counted in neither side's numbering.
-     * - An empty string is a context line whose content is empty. Git writes a
-     *   single space there, but enough producers strip trailing whitespace that
-     *   treating '' as "not part of the hunk" would end a hunk early and lose
-     *   every line after it. Losing lines is the one thing this file will not do.
-     */
-    const marker = line[0] ?? ''
-    if (marker === '\\') {
-      hunk.lines.push({ kind: 'note', text: line.slice(1).trim(), old: null, new: null })
-      file.lines += 1
-      continue
-    }
-    if (marker === '+') {
-      hunk.lines.push({ kind: 'add', text: line.slice(1), old: null, new: numbering ? newAt : null })
-      newAt += 1
-      file.added += 1
-      file.lines += 1
-      continue
-    }
-    if (marker === '-') {
-      hunk.lines.push({ kind: 'del', text: line.slice(1), old: numbering ? oldAt : null, new: null })
-      oldAt += 1
-      file.removed += 1
-      file.lines += 1
-      continue
-    }
-    if (marker === ' ' || marker === '') {
-      hunk.lines.push({
-        kind: 'context',
-        text: marker === '' ? '' : line.slice(1),
-        old: numbering ? oldAt : null,
-        new: numbering ? newAt : null,
-      })
-      oldAt += 1
-      newAt += 1
-      file.lines += 1
-      continue
-    }
-
-    /*
-     * Anything else ends the hunk rather than being swallowed.
-     *
-     * `index abc..def`, `similarity index`, `old mode`, and whatever a future
-     * git writes between files all land here. Ending the hunk is right because
-     * none of them is content; ignoring the line is right because inventing a
-     * row for it would put git's bookkeeping in among somebody's code.
-     */
-    hunk = null
+    if (hunk && !appendLine(file, hunk, line, position)) hunk = null
   }
 
   closeFile()
